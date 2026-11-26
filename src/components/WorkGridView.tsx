@@ -93,6 +93,9 @@ function escapeCsvCell(value: string): string {
   return safePrefix;
 }
 
+const SHEETS_PAGE_SIZE = 50;
+const ENTRIES_PAGE_SIZE = 100;
+
 export function WorkGridView({
   token,
   user,
@@ -133,7 +136,10 @@ export function WorkGridView({
 
   // --- Level 1: Work Sheets state ---
   const [sheets, setSheets] = useState<WorkSheetSummary[]>([]);
+  const [sheetsTotalCount, setSheetsTotalCount] = useState(0);
+  const [sheetsHasMore, setSheetsHasMore] = useState(false);
   const [sheetsLoading, setSheetsLoading] = useState(true);
+  const [loadingMoreSheets, setLoadingMoreSheets] = useState(false);
   const [sheetSearch, setSheetSearch] = useState('');
   const [activeSheetId, setActiveSheetId] = useState<string | null>(null);
 
@@ -158,23 +164,41 @@ export function WorkGridView({
 
   // --- Level 2: Entries Grid state ---
   const [rows, setRows] = useState<GridRow[]>([]);
+  const [entriesTotalCount, setEntriesTotalCount] = useState(0);
+  const [entriesServerImages, setEntriesServerImages] = useState(0);
+  const [entriesServerAmount, setEntriesServerAmount] = useState(0);
+  const [entriesHasMore, setEntriesHasMore] = useState(false);
   const [entriesLoading, setEntriesLoading] = useState(false);
+  const [loadingMoreEntries, setLoadingMoreEntries] = useState(false);
   const [entrySearch, setEntrySearch] = useState('');
   const [confirmDeleteKey, setConfirmDeleteKey] = useState<string | null>(null);
   const [savingAll, setSavingAll] = useState(false);
   const focusNextKeyRef = useRef<string | null>(null);
   const descInputsRef = useRef<Map<string, HTMLInputElement>>(new Map());
+  const savedBaselineRef = useRef<Map<string, { qty: number; total: number }>>(
+    new Map()
+  );
 
   const sheetsAbortRef = useRef<AbortController | null>(null);
+  const entriesAbortRef = useRef<AbortController | null>(null);
   const lastRefreshTriggerRef = useRef(refreshTrigger);
+  const lastEntriesRefreshTriggerRef = useRef(refreshTrigger);
 
   const loadSheets = useCallback(
-    async (options?: { fresh?: boolean }) => {
-      sheetsAbortRef.current?.abort();
+    async (options?: { fresh?: boolean; offset?: number; append?: boolean }) => {
+      const isAppend = Boolean(options?.append);
+      if (!isAppend) {
+        sheetsAbortRef.current?.abort();
+      }
       const controller = new AbortController();
       sheetsAbortRef.current = controller;
 
-      setSheetsLoading(true);
+      if (isAppend) {
+        setLoadingMoreSheets(true);
+      } else {
+        setSheetsLoading(true);
+      }
+
       try {
         const res = await api.getWorkSheets(
           token,
@@ -182,12 +206,27 @@ export function WorkGridView({
             employeeId: isAdmin ? effectiveEmployeeId : undefined,
             startDate: filter.startDate,
             endDate: filter.endDate,
+            search: sheetSearch.trim() || undefined,
+            limit: SHEETS_PAGE_SIZE,
+            offset: options?.offset ?? 0,
             fresh: options?.fresh,
           },
           controller.signal
         );
         if (!controller.signal.aborted) {
-          setSheets(res.sheets);
+          setSheets((prev) => {
+            if (!isAppend) return res.sheets;
+            const seen = new Set(prev.map((s) => s.id));
+            const next = [...prev];
+            for (const s of res.sheets) {
+              if (!seen.has(s.id)) {
+                next.push(s);
+              }
+            }
+            return next;
+          });
+          setSheetsTotalCount(res.totalCount);
+          setSheetsHasMore(res.hasMore);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -203,7 +242,11 @@ export function WorkGridView({
         );
       } finally {
         if (!controller.signal.aborted) {
-          setSheetsLoading(false);
+          if (isAppend) {
+            setLoadingMoreSheets(false);
+          } else {
+            setSheetsLoading(false);
+          }
         }
       }
     },
@@ -213,6 +256,7 @@ export function WorkGridView({
       effectiveEmployeeId,
       filter.startDate,
       filter.endDate,
+      sheetSearch,
       onNotify,
       bi,
     ]
@@ -225,21 +269,21 @@ export function WorkGridView({
     setEntrySearch('');
   }, [effectiveEmployeeId]);
 
-  // Debounced reload on filter/employee change, or immediate fresh reload on Data Update
+  // Debounced reload on filter/search/employee change, or immediate fresh reload on Data Update
   useEffect(() => {
     const isManualRefresh = refreshTrigger !== lastRefreshTriggerRef.current;
     lastRefreshTriggerRef.current = refreshTrigger;
 
     if (isManualRefresh) {
-      void loadSheets({ fresh: true });
+      void loadSheets({ fresh: true, offset: 0, append: false });
       return () => {
         sheetsAbortRef.current?.abort();
       };
     }
 
     const timer = setTimeout(() => {
-      void loadSheets();
-    }, 180);
+      void loadSheets({ offset: 0, append: false });
+    }, 200);
     return () => {
       clearTimeout(timer);
       sheetsAbortRef.current?.abort();
@@ -251,26 +295,68 @@ export function WorkGridView({
     [sheets, activeSheetId]
   );
 
-  // Load entries when a sheet is opened or global Data Update is triggered
-  useEffect(() => {
-    if (!activeSheetId) {
-      setRows([]);
-      return;
-    }
-    const controller = new AbortController();
-    async function loadEntries() {
-      setEntriesLoading(true);
+  const loadEntriesPage = useCallback(
+    async (options?: { fresh?: boolean; offset?: number; append?: boolean }) => {
+      if (!activeSheetId) return;
+      const isAppend = Boolean(options?.append);
+      if (!isAppend) {
+        entriesAbortRef.current?.abort();
+      }
+      const controller = new AbortController();
+      entriesAbortRef.current = controller;
+
+      if (isAppend) {
+        setLoadingMoreEntries(true);
+      } else {
+        setEntriesLoading(true);
+      }
+
       try {
         const res = await api.getWorkEntries(
           token,
           {
             employeeId: isAdmin ? effectiveEmployeeId : undefined,
-            sheetId: activeSheetId!,
+            sheetId: activeSheetId,
+            startDate: filter.startDate,
+            endDate: filter.endDate,
+            search: entrySearch.trim() || undefined,
+            limit: ENTRIES_PAGE_SIZE,
+            offset: options?.offset ?? 0,
+            fresh: options?.fresh,
           },
           controller.signal
         );
         if (!controller.signal.aborted) {
-          setRows(res.entries.map(toGridRow));
+          if (!isAppend) {
+            const baseline = new Map<string, { qty: number; total: number }>();
+            for (const entry of res.entries) {
+              baseline.set(entry.id, { qty: entry.imageQty, total: entry.total });
+            }
+            savedBaselineRef.current = baseline;
+            setRows(res.entries.map(toGridRow));
+          } else {
+            const baseline = new Map(savedBaselineRef.current);
+            for (const entry of res.entries) {
+              baseline.set(entry.id, { qty: entry.imageQty, total: entry.total });
+            }
+            savedBaselineRef.current = baseline;
+            setRows((prev) => {
+              const savedRows = prev.filter((r) => r.id !== null);
+              const draftRows = prev.filter((r) => r.id === null);
+              const seen = new Set(savedRows.map((r) => r.id));
+              const merged = [...savedRows];
+              for (const entry of res.entries) {
+                if (!seen.has(entry.id)) {
+                  merged.push(toGridRow(entry));
+                }
+              }
+              return [...merged, ...draftRows];
+            });
+          }
+          setEntriesTotalCount(res.totalCount);
+          setEntriesServerImages(res.totalImages);
+          setEntriesServerAmount(res.totalAmount);
+          setEntriesHasMore(res.hasMore);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -288,15 +374,58 @@ export function WorkGridView({
         }
       } finally {
         if (!controller.signal.aborted) {
-          setEntriesLoading(false);
+          if (isAppend) {
+            setLoadingMoreEntries(false);
+          } else {
+            setEntriesLoading(false);
+          }
         }
       }
+    },
+    [
+      token,
+      isAdmin,
+      effectiveEmployeeId,
+      activeSheetId,
+      filter.startDate,
+      filter.endDate,
+      entrySearch,
+      onNotify,
+      bi,
+    ]
+  );
+
+  // Load entries (server-filtered & paginated) when sheet, date filter, search, or Data Update changes
+  useEffect(() => {
+    if (!activeSheetId) {
+      entriesAbortRef.current?.abort();
+      savedBaselineRef.current.clear();
+      setRows([]);
+      setEntriesTotalCount(0);
+      setEntriesServerImages(0);
+      setEntriesServerAmount(0);
+      setEntriesHasMore(false);
+      return;
     }
-    void loadEntries();
+
+    const isManualRefresh = refreshTrigger !== lastEntriesRefreshTriggerRef.current;
+    lastEntriesRefreshTriggerRef.current = refreshTrigger;
+
+    if (isManualRefresh) {
+      void loadEntriesPage({ fresh: true, offset: 0, append: false });
+      return () => {
+        entriesAbortRef.current?.abort();
+      };
+    }
+
+    const timer = setTimeout(() => {
+      void loadEntriesPage({ offset: 0, append: false });
+    }, 200);
     return () => {
-      controller.abort();
+      clearTimeout(timer);
+      entriesAbortRef.current?.abort();
     };
-  }, [token, isAdmin, effectiveEmployeeId, activeSheetId, refreshTrigger, onNotify, bi]);
+  }, [activeSheetId, loadEntriesPage, refreshTrigger]);
 
   useEffect(() => {
     if (focusNextKeyRef.current) {
@@ -309,11 +438,7 @@ export function WorkGridView({
   }, [rows]);
 
   // --- Sheet List computed ---
-  const filteredSheets = useMemo(() => {
-    const q = sheetSearch.trim().toLowerCase();
-    if (!q) return sheets;
-    return sheets.filter((s) => s.name.toLowerCase().includes(q));
-  }, [sheets, sheetSearch]);
+  const filteredSheets = sheets;
 
   const allSheetsTotals = useMemo(
     () =>
@@ -329,37 +454,48 @@ export function WorkGridView({
     [filteredSheets]
   );
 
-  // --- Grid computed ---
-  const filteredRows = useMemo(() => {
-    const q = entrySearch.trim().toLowerCase();
-    const start = filter.startDate;
-    const end = filter.endDate;
-    return rows.filter((r) => {
-      // Always keep unsaved new draft rows visible while editing
-      if (start && end && r.id) {
-        const d = (r.workDate || '').slice(0, 10);
-        if (d && (d < start || d > end)) return false;
-      }
-      if (!q) return true;
-      return (
-        r.description.toLowerCase().includes(q) ||
-        r.imageItem.toLowerCase().includes(q) ||
-        r.workDate.toLowerCase().includes(q)
-      );
-    });
-  }, [rows, entrySearch, filter.startDate, filter.endDate]);
+  // --- Grid computed (rows are already server-filtered by date & search) ---
+  const filteredRows = rows;
+
+  const loadedSavedCount = useMemo(
+    () => rows.filter((r) => r.id !== null).length,
+    [rows]
+  );
 
   const sheetTotals = useMemo(() => {
-    return filteredRows.reduce(
-      (acc, r) => {
-        const { qty, total } = parseRowNumbers(r);
-        acc.images += qty;
-        acc.amount += total;
-        return acc;
-      },
-      { images: 0, amount: 0 }
-    );
-  }, [filteredRows]);
+    if (!entriesHasMore) {
+      return filteredRows.reduce(
+        (acc, r) => {
+          const { qty, total } = parseRowNumbers(r);
+          acc.images += qty;
+          acc.amount += total;
+          return acc;
+        },
+        { images: 0, amount: 0 }
+      );
+    }
+
+    // When paginated, start from indexed server totals and apply live unsaved/edited deltas
+    let images = entriesServerImages;
+    let amount = entriesServerAmount;
+    for (const r of filteredRows) {
+      const { qty, total } = parseRowNumbers(r);
+      if (!r.id) {
+        images += qty;
+        amount += total;
+      } else {
+        const base = savedBaselineRef.current.get(r.id);
+        if (base) {
+          images += qty - base.qty;
+          amount += total - base.total;
+        }
+      }
+    }
+    return {
+      images: Math.max(0, images),
+      amount: Math.max(0, Number(amount.toFixed(2))),
+    };
+  }, [filteredRows, entriesHasMore, entriesServerImages, entriesServerAmount]);
 
   const dirtyCount = useMemo(() => rows.filter((r) => r.dirty).length, [rows]);
 
@@ -381,6 +517,7 @@ export function WorkGridView({
         employeeId: isAdmin ? effectiveEmployeeId : undefined,
       });
       setSheets((prev) => [res.sheet, ...prev]);
+      setSheetsTotalCount((prev) => prev + 1);
       setNewSheetName('');
       setShowCreateModal(false);
       setActiveSheetId(res.sheet.id);
@@ -444,6 +581,7 @@ export function WorkGridView({
       const removedId = deleteSheetTarget.id;
       const removedName = deleteSheetTarget.name;
       setSheets((prev) => prev.filter((s) => s.id !== removedId));
+      setSheetsTotalCount((prev) => Math.max(0, prev - 1));
       if (activeSheetId === removedId) {
         setActiveSheetId(null);
       }
@@ -576,6 +714,17 @@ export function WorkGridView({
           rate,
           workDate: row.workDate || getTodayIsoDate(),
         });
+        const prevBase = savedBaselineRef.current.get(res.entry.id);
+        if (prevBase) {
+          setEntriesServerImages((v) => v + (res.entry.imageQty - prevBase.qty));
+          setEntriesServerAmount((v) =>
+            Number((v + (res.entry.total - prevBase.total)).toFixed(2))
+          );
+        }
+        savedBaselineRef.current.set(res.entry.id, {
+          qty: res.entry.imageQty,
+          total: res.entry.total,
+        });
         setRows((prev) =>
           prev.map((r) =>
             r.localKey === row.localKey
@@ -596,6 +745,13 @@ export function WorkGridView({
           rate,
           workDate: row.workDate || getTodayIsoDate(),
         });
+        savedBaselineRef.current.set(res.entry.id, {
+          qty: res.entry.imageQty,
+          total: res.entry.total,
+        });
+        setEntriesTotalCount((v) => v + 1);
+        setEntriesServerImages((v) => v + res.entry.imageQty);
+        setEntriesServerAmount((v) => Number((v + res.entry.total).toFixed(2)));
         setRows((prev) =>
           prev.map((r) =>
             r.localKey === row.localKey
@@ -667,6 +823,15 @@ export function WorkGridView({
     );
     try {
       await api.deleteWorkEntry(token, row.id);
+      const prevBase = savedBaselineRef.current.get(row.id);
+      if (prevBase) {
+        savedBaselineRef.current.delete(row.id);
+        setEntriesServerImages((v) => Math.max(0, v - prevBase.qty));
+        setEntriesServerAmount((v) =>
+          Math.max(0, Number((v - prevBase.total).toFixed(2)))
+        );
+      }
+      setEntriesTotalCount((v) => Math.max(0, v - 1));
       setRows((prev) => prev.filter((r) => r.localKey !== row.localKey));
       setConfirmDeleteKey(null);
       onDataChanged();
@@ -763,7 +928,8 @@ export function WorkGridView({
                 <span>{activeEmployee.email}</span>
                 <span className="mx-1.5" aria-hidden="true">·</span>
                 <span>
-                  {bi('মোট শিট:', 'Total Sheets:')} {formatCount(sheets.length)}
+                  {bi('মোট শিট:', 'Total Sheets:')}{' '}
+                  {formatCount(sheetsTotalCount || sheets.length)}
                 </span>
                 <span className="mx-1.5" aria-hidden="true">·</span>
                 <span>
@@ -1071,6 +1237,30 @@ export function WorkGridView({
                 )}
               </table>
             </div>
+
+            {sheetsHasMore && (
+              <div className="border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#0F172A]/60 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                <span className="text-xs text-slate-600 dark:text-slate-400">
+                  {bi(
+                    `দেখানো হচ্ছে ${formatCount(sheets.length)} / ${formatCount(sheetsTotalCount)} টি শিট`,
+                    `Showing ${formatCount(sheets.length)} of ${formatCount(sheetsTotalCount)} sheets`
+                  )}
+                </span>
+                <button
+                  type="button"
+                  disabled={loadingMoreSheets}
+                  onClick={() =>
+                    void loadSheets({ offset: sheets.length, append: true })
+                  }
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-[#5B52E5] dark:text-[#60A5FA] transition-colors cursor-pointer disabled:opacity-60"
+                >
+                  {loadingMoreSheets && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  {bi('আরও শিট লোড করুন', 'Load More Sheets')}
+                </button>
+              </div>
+            )}
           </div>
         </>
       ) : (
@@ -1577,7 +1767,10 @@ export function WorkGridView({
                         {formatBdt(sheetTotals.amount)}
                       </td>
                       <td className="py-3 px-3 text-center text-xs text-slate-500 dark:text-slate-400">
-                        {filteredRows.length} {bi('সারি', 'rows')}
+                        {formatCount(
+                          Math.max(entriesTotalCount, filteredRows.length)
+                        )}{' '}
+                        {bi('সারি', 'rows')}
                       </td>
                     </tr>
                   </tfoot>
@@ -1585,8 +1778,8 @@ export function WorkGridView({
               </table>
             </div>
 
-            {/* Bottom "+ Add Row" Spreadsheet Bar */}
-            <div className="border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] px-3 py-2">
+            {/* Bottom "+ Add Row" & Pagination Bar */}
+            <div className="border-t border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] px-3 py-2 flex flex-wrap items-center justify-between gap-3">
               <button
                 type="button"
                 onClick={handleAddRow}
@@ -1595,6 +1788,33 @@ export function WorkGridView({
                 <Plus className="w-4 h-4" />
                 {bi('নতুন সারি যোগ করুন', 'Add New Row')}
               </button>
+
+              {entriesHasMore && (
+                <div className="flex items-center gap-3">
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {bi(
+                      `দেখানো হচ্ছে ${formatCount(loadedSavedCount)} / ${formatCount(entriesTotalCount)} সারি`,
+                      `Showing ${formatCount(loadedSavedCount)} of ${formatCount(entriesTotalCount)} rows`
+                    )}
+                  </span>
+                  <button
+                    type="button"
+                    disabled={loadingMoreEntries}
+                    onClick={() =>
+                      void loadEntriesPage({
+                        offset: loadedSavedCount,
+                        append: true,
+                      })
+                    }
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#0F172A] hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-[#5B52E5] dark:text-[#60A5FA] transition-colors cursor-pointer disabled:opacity-60"
+                  >
+                    {loadingMoreEntries && (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    )}
+                    {bi('আরও সারি লোড করুন', 'Load More Rows')}
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </>

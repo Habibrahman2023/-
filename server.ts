@@ -12,6 +12,7 @@ import {
   verifySessionToken,
 } from './server/auth.ts';
 import {
+  QUERY_LIMITS,
   countAdmins,
   createUser,
   createWorkEntry,
@@ -165,6 +166,26 @@ function parseOptionalDateFilter(query: Request['query']): {
     ok: true,
     dateFilter: s <= e ? { startDate: s, endDate: e } : { startDate: e, endDate: s },
   };
+}
+
+function parsePagination(
+  query: Request['query'],
+  defaultLimit: number,
+  maxLimit: number
+): { limit: number; offset: number } {
+  const rawLimit = typeof query.limit === 'string' ? Number(query.limit) : NaN;
+  const rawOffset = typeof query.offset === 'string' ? Number(query.offset) : NaN;
+
+  const limit =
+    Number.isFinite(rawLimit) && rawLimit >= 1
+      ? Math.min(Math.floor(rawLimit), maxLimit)
+      : defaultLimit;
+  const offset =
+    Number.isFinite(rawOffset) && rawOffset >= 0
+      ? Math.min(Math.floor(rawOffset), QUERY_LIMITS.maxOffset)
+      : 0;
+
+  return { limit, offset };
 }
 
 function validateWorkPayload(body: Record<string, unknown>): {
@@ -480,7 +501,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Staff list (Admin sees all staff + earnings; Staff sees only self; optional date filter)
+  // Staff list (Admin sees all staff + earnings; Staff sees only self; optional date filter & query limit)
   app.get('/api/staff', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const parsedDate = parseOptionalDateFilter(req.query);
@@ -488,11 +509,16 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: parsedDate.error });
         return;
       }
+      const pagination = parsePagination(
+        req.query,
+        QUERY_LIMITS.staffDefault,
+        QUERY_LIMITS.staffMax
+      );
       const skipCache = req.query.fresh === '1';
       const staff =
         req.user!.role === 'admin'
-          ? await listStaffWithTotals(undefined, parsedDate.dateFilter, skipCache)
-          : await listStaffWithTotals(req.user!.id, parsedDate.dateFilter, skipCache);
+          ? await listStaffWithTotals(undefined, parsedDate.dateFilter, skipCache, pagination)
+          : await listStaffWithTotals(req.user!.id, parsedDate.dateFilter, skipCache, pagination);
       res.json({ staff });
     } catch (err) {
       const mapped = mapPgError(err);
@@ -646,7 +672,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Work Sheets (Named folders per employee; optional date filter)
+  // Work Sheets (Named folders per employee; optional date filter, search & pagination)
   app.get('/api/work-sheets', requireAuth, async (req: AuthedRequest, res) => {
     try {
       const parsedDate = parseOptionalDateFilter(req.query);
@@ -668,12 +694,24 @@ async function startServer(): Promise<void> {
         targetEmployeeId = req.query.employeeId.trim();
       }
       const skipCache = req.query.fresh === '1';
-      const sheets = await listWorkSheets(
+      const search =
+        typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 100) : '';
+      const pagination = parsePagination(
+        req.query,
+        QUERY_LIMITS.sheetsDefault,
+        QUERY_LIMITS.sheetsMax
+      );
+      const page = await listWorkSheets(
         targetEmployeeId,
         parsedDate.dateFilter,
-        skipCache
+        skipCache,
+        {
+          search,
+          limit: pagination.limit,
+          offset: pagination.offset,
+        }
       );
-      res.json({ sheets });
+      res.json(page);
     } catch (err) {
       const mapped = mapPgError(err);
       res.status(mapped.status).json({ error: mapped.message });
@@ -808,10 +846,17 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Work Entries (Grid) — strictly scoped for staff; filterable by employeeId & sheetId
+  // Work Entries (Grid) — strictly scoped for staff; indexed server-side date filter, search & pagination
   app.get('/api/work-entries', requireAuth, async (req: AuthedRequest, res) => {
     try {
-      const search = typeof req.query.search === 'string' ? req.query.search : '';
+      const parsedDate = parseOptionalDateFilter(req.query);
+      if (!parsedDate.ok) {
+        res.status(400).json({ error: parsedDate.error });
+        return;
+      }
+
+      const search =
+        typeof req.query.search === 'string' ? req.query.search.trim().slice(0, 120) : '';
       let targetEmployeeId: string | undefined;
       let targetSheetId: string | undefined;
 
@@ -833,12 +878,23 @@ async function startServer(): Promise<void> {
         targetSheetId = req.query.sheetId.trim();
       }
 
-      const entries = await listWorkEntries({
+      const pagination = parsePagination(
+        req.query,
+        QUERY_LIMITS.entriesDefault,
+        QUERY_LIMITS.entriesMax
+      );
+      const skipCache = req.query.fresh === '1';
+
+      const page = await listWorkEntries({
         employeeId: targetEmployeeId,
         sheetId: targetSheetId,
         search,
+        dateFilter: parsedDate.dateFilter,
+        limit: pagination.limit,
+        offset: pagination.offset,
+        skipCache,
       });
-      res.json({ entries });
+      res.json(page);
     } catch (err) {
       const mapped = mapPgError(err);
       res.status(mapped.status).json({ error: mapped.message });

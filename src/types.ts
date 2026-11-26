@@ -61,6 +61,24 @@ export interface WorkEntry {
   updatedAt: string;
 }
 
+export interface WorkSheetsPage {
+  sheets: WorkSheetSummary[];
+  totalCount: number;
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+}
+
+export interface WorkEntriesPage {
+  entries: WorkEntry[];
+  totalCount: number;
+  totalImages: number;
+  totalAmount: number;
+  hasMore: boolean;
+  limit: number;
+  offset: number;
+}
+
 export interface DailySeriesPoint {
   date: string;
   label: string;
