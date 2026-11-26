@@ -166,10 +166,13 @@ function AppShell() {
   );
 
   const loadStaff = useCallback(
-    async (authToken: string) => {
+    async (authToken: string, filter: DashboardFilter) => {
       setStaffLoading(true);
       try {
-        const res = await api.getStaff(authToken);
+        const res = await api.getStaff(authToken, {
+          startDate: filter.startDate,
+          endDate: filter.endDate,
+        });
         setStaffList(res.staff);
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
@@ -199,8 +202,8 @@ function AppShell() {
 
   useEffect(() => {
     if (!token || !user) return;
-    void loadStaff(token);
-  }, [token, user, loadStaff]);
+    void loadStaff(token, dashboardFilter);
+  }, [token, user, dashboardFilter, loadStaff]);
 
   function handleAuthenticated(newToken: string, newUser: AuthUser) {
     setToken(newToken);
@@ -226,7 +229,7 @@ function AppShell() {
   function handleDataChanged() {
     if (!token) return;
     void loadDashboard(token, dashboardRange, dashboardFilter);
-    void loadStaff(token);
+    void loadStaff(token, dashboardFilter);
   }
 
   async function handleGlobalRefresh() {
@@ -236,7 +239,7 @@ function AppShell() {
     try {
       await Promise.all([
         loadDashboard(token, dashboardRange, dashboardFilter),
-        loadStaff(token),
+        loadStaff(token, dashboardFilter),
       ]);
       notify(bi('ডাটা আপডেট করা হয়েছে।', 'Data updated.'));
     } finally {
@@ -564,8 +567,10 @@ function AppShell() {
               user={user}
               staffList={staffList}
               loading={staffLoading}
+              filter={dashboardFilter}
+              onChangeFilter={(nextFilter) => setDashboardFilter(nextFilter)}
               onReloadStaff={async () => {
-                await loadStaff(token);
+                await loadStaff(token, dashboardFilter);
                 await loadDashboard(token, dashboardRange, dashboardFilter);
               }}
               onOpenWorkSheet={(employee) => {
@@ -582,6 +587,8 @@ function AppShell() {
               user={user}
               staffList={staffList}
               selectedEmployeeId={selectedEmployeeId}
+              filter={dashboardFilter}
+              onChangeFilter={(nextFilter) => setDashboardFilter(nextFilter)}
               refreshTrigger={refreshTrigger}
               onSelectEmployeeId={(id) => setSelectedEmployeeId(id)}
               onBackToStaff={() => setActiveTab('staff')}

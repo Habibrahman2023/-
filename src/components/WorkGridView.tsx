@@ -22,9 +22,11 @@ import {
   formatDisplayDate,
   getTodayIsoDate,
 } from '../lib/format.ts';
+import { DateFilterBar } from './DateFilterBar.tsx';
 import { useLanguage } from '../lib/i18n.tsx';
 import type {
   AuthUser,
+  DashboardFilter,
   PaymentStatus,
   StaffSummary,
   WorkEntry,
@@ -49,6 +51,8 @@ interface WorkGridViewProps {
   user: AuthUser;
   staffList: StaffSummary[];
   selectedEmployeeId: string | null;
+  filter: DashboardFilter;
+  onChangeFilter: (filter: DashboardFilter) => void;
   refreshTrigger?: number;
   onSelectEmployeeId: (id: string | null) => void;
   onBackToStaff: () => void;
@@ -94,6 +98,8 @@ export function WorkGridView({
   user,
   staffList,
   selectedEmployeeId,
+  filter,
+  onChangeFilter,
   refreshTrigger = 0,
   onSelectEmployeeId,
   onBackToStaff,
@@ -162,10 +168,11 @@ export function WorkGridView({
   const loadSheets = useCallback(async () => {
     setSheetsLoading(true);
     try {
-      const res = await api.getWorkSheets(
-        token,
-        isAdmin ? effectiveEmployeeId : undefined
-      );
+      const res = await api.getWorkSheets(token, {
+        employeeId: isAdmin ? effectiveEmployeeId : undefined,
+        startDate: filter.startDate,
+        endDate: filter.endDate,
+      });
       setSheets(res.sheets);
     } catch (err) {
       onNotify(
@@ -179,26 +186,32 @@ export function WorkGridView({
     } finally {
       setSheetsLoading(false);
     }
-  }, [token, isAdmin, effectiveEmployeeId, onNotify, bi]);
+  }, [
+    token,
+    isAdmin,
+    effectiveEmployeeId,
+    filter.startDate,
+    filter.endDate,
+    onNotify,
+    bi,
+  ]);
 
-  // Reset active sheet whenever switching employees
+  // Reset active sheet ONLY when switching employees
   useEffect(() => {
     setActiveSheetId(null);
     setSheetSearch('');
     setEntrySearch('');
+  }, [effectiveEmployeeId]);
+
+  // Reload sheets on employee change, period filter change, or global Data Update
+  useEffect(() => {
     void loadSheets();
-  }, [effectiveEmployeeId, loadSheets]);
+  }, [loadSheets, refreshTrigger]);
 
   const activeSheet = useMemo(
     () => sheets.find((s) => s.id === activeSheetId) ?? null,
     [sheets, activeSheetId]
   );
-
-  // Reload sheets on global Data Update without closing the active sheet
-  useEffect(() => {
-    if (refreshTrigger === 0) return;
-    void loadSheets();
-  }, [refreshTrigger, loadSheets]);
 
   // Load entries when a sheet is opened or global Data Update is triggered
   useEffect(() => {
@@ -270,14 +283,22 @@ export function WorkGridView({
   // --- Grid computed ---
   const filteredRows = useMemo(() => {
     const q = entrySearch.trim().toLowerCase();
-    if (!q) return rows;
-    return rows.filter(
-      (r) =>
+    const start = filter.startDate;
+    const end = filter.endDate;
+    return rows.filter((r) => {
+      // Always keep unsaved new draft rows visible while editing
+      if (start && end && r.id) {
+        const d = (r.workDate || '').slice(0, 10);
+        if (d && (d < start || d > end)) return false;
+      }
+      if (!q) return true;
+      return (
         r.description.toLowerCase().includes(q) ||
         r.imageItem.toLowerCase().includes(q) ||
         r.workDate.toLowerCase().includes(q)
-    );
-  }, [rows, entrySearch]);
+      );
+    });
+  }, [rows, entrySearch, filter.startDate, filter.endDate]);
 
   const sheetTotals = useMemo(() => {
     return filteredRows.reduce(
@@ -730,6 +751,9 @@ export function WorkGridView({
             </div>
           </div>
 
+          {/* Period Filter Bar */}
+          <DateFilterBar filter={filter} onChangeFilter={onChangeFilter} />
+
           {/* Sheet Search & Summary */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="relative w-full sm:max-w-sm">
@@ -1178,6 +1202,9 @@ export function WorkGridView({
               </button>
             </div>
           </div>
+
+          {/* Period Filter Bar */}
+          <DateFilterBar filter={filter} onChangeFilter={onChangeFilter} />
 
           {/* Spreadsheet Search Input */}
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">

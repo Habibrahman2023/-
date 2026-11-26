@@ -91,8 +91,16 @@ export const api = {
     return request<DashboardData>(`/api/dashboard?${qs.toString()}`, { token });
   },
 
-  getStaff: (token: string) =>
-    request<{ staff: StaffSummary[] }>('/api/staff', { token }),
+  getStaff: (
+    token: string,
+    params?: { startDate?: string; endDate?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ staff: StaffSummary[] }>(`/api/staff${suffix}`, { token });
+  },
 
   createStaff: (
     token: string,
@@ -128,9 +136,16 @@ export const api = {
       token,
     }),
 
-  getWorkSheets: (token: string, employeeId?: string) => {
-    const qs = employeeId ? `?employeeId=${encodeURIComponent(employeeId)}` : '';
-    return request<{ sheets: WorkSheetSummary[] }>(`/api/work-sheets${qs}`, {
+  getWorkSheets: (
+    token: string,
+    params?: { employeeId?: string; startDate?: string; endDate?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.employeeId) qs.set('employeeId', params.employeeId);
+    if (params?.startDate) qs.set('startDate', params.startDate);
+    if (params?.endDate) qs.set('endDate', params.endDate);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ sheets: WorkSheetSummary[] }>(`/api/work-sheets${suffix}`, {
       token,
     });
   },

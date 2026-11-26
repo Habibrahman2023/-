@@ -21,14 +21,17 @@ import {
   formatDisplayDate,
   getInitials,
 } from '../lib/format.ts';
+import { DateFilterBar } from './DateFilterBar.tsx';
 import { useLanguage } from '../lib/i18n.tsx';
-import type { AuthUser, StaffSummary } from '../types.ts';
+import type { AuthUser, DashboardFilter, StaffSummary } from '../types.ts';
 
 interface StaffSectionProps {
   token: string;
   user: AuthUser;
   staffList: StaffSummary[];
   loading: boolean;
+  filter: DashboardFilter;
+  onChangeFilter: (filter: DashboardFilter) => void;
   onReloadStaff: () => Promise<void>;
   onOpenWorkSheet: (employee: StaffSummary) => void;
   onNotify: (message: string) => void;
@@ -39,6 +42,8 @@ export function StaffSection({
   user,
   staffList,
   loading,
+  filter,
+  onChangeFilter,
   onReloadStaff,
   onOpenWorkSheet,
   onNotify,
@@ -262,6 +267,9 @@ export function StaffSection({
           </button>
         )}
       </div>
+
+      {/* Period Filter Bar */}
+      <DateFilterBar filter={filter} onChangeFilter={onChangeFilter} />
 
       {/* Recently Created Credentials Banner */}
       {createdCreds && (

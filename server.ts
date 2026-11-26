@@ -142,6 +142,31 @@ function getTodayIso(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function parseOptionalDateFilter(query: Request['query']): {
+  ok: true;
+  dateFilter?: { startDate: string; endDate: string };
+} | {
+  ok: false;
+  error: string;
+} {
+  const rawStart =
+    typeof query.startDate === 'string' ? query.startDate.trim() : '';
+  const rawEnd =
+    typeof query.endDate === 'string' ? query.endDate.trim() : '';
+  if (!rawStart && !rawEnd) {
+    return { ok: true };
+  }
+  const s = rawStart || rawEnd;
+  const e = rawEnd || rawStart;
+  if (!DATE_REGEX.test(s) || !DATE_REGEX.test(e)) {
+    return { ok: false, error: 'তারিখের ফরম্যাট সঠিক নয় (YYYY-MM-DD)।' };
+  }
+  return {
+    ok: true,
+    dateFilter: s <= e ? { startDate: s, endDate: e } : { startDate: e, endDate: s },
+  };
+}
+
 function validateWorkPayload(body: Record<string, unknown>): {
   ok: true;
   description: string;
@@ -454,13 +479,18 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Staff list (Admin sees all staff + earnings; Staff sees only self)
+  // Staff list (Admin sees all staff + earnings; Staff sees only self; optional date filter)
   app.get('/api/staff', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const parsedDate = parseOptionalDateFilter(req.query);
+      if (!parsedDate.ok) {
+        res.status(400).json({ error: parsedDate.error });
+        return;
+      }
       const staff =
         req.user!.role === 'admin'
-          ? await listStaffWithTotals()
-          : await listStaffWithTotals(req.user!.id);
+          ? await listStaffWithTotals(undefined, parsedDate.dateFilter)
+          : await listStaffWithTotals(req.user!.id, parsedDate.dateFilter);
       res.json({ staff });
     } catch (err) {
       const mapped = mapPgError(err);
@@ -614,9 +644,15 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // Work Sheets (Named folders per employee)
+  // Work Sheets (Named folders per employee; optional date filter)
   app.get('/api/work-sheets', requireAuth, async (req: AuthedRequest, res) => {
     try {
+      const parsedDate = parseOptionalDateFilter(req.query);
+      if (!parsedDate.ok) {
+        res.status(400).json({ error: parsedDate.error });
+        return;
+      }
+
       let targetEmployeeId = req.user!.id;
       if (
         req.user!.role === 'admin' &&
@@ -629,7 +665,7 @@ async function startServer(): Promise<void> {
         }
         targetEmployeeId = req.query.employeeId.trim();
       }
-      const sheets = await listWorkSheets(targetEmployeeId);
+      const sheets = await listWorkSheets(targetEmployeeId, parsedDate.dateFilter);
       res.json({ sheets });
     } catch (err) {
       const mapped = mapPgError(err);

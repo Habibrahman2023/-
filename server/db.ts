@@ -678,10 +678,20 @@ export async function listStaffWithTotals(
 
 // --- Work Sheets CRUD ---
 
-export async function listWorkSheets(employeeId: string): Promise<WorkSheetSummary[]> {
+export async function listWorkSheets(
+  employeeId: string,
+  dateFilter?: { startDate: string; endDate: string }
+): Promise<WorkSheetSummary[]> {
   const mode = getConnectionMode();
   if (mode === 'postgres') {
     await ensureSchema();
+    const params: unknown[] = [employeeId];
+    let joinDateClause = '';
+    if (dateFilter) {
+      params.push(dateFilter.startDate, dateFilter.endDate);
+      joinDateClause = ` AND w.work_date >= $2::date AND w.work_date <= $3::date`;
+    }
+
     const res = await getPool().query(
       `SELECT
         s.id,
@@ -695,11 +705,11 @@ export async function listWorkSheets(employeeId: string): Promise<WorkSheetSumma
         COUNT(w.id)::int AS entry_count,
         MAX(w.work_date) AS last_work_date
        FROM work_sheets s
-       LEFT JOIN work_entries w ON w.sheet_id = s.id
+       LEFT JOIN work_entries w ON w.sheet_id = s.id${joinDateClause}
        WHERE s.employee_id = $1
        GROUP BY s.id
        ORDER BY s.created_at DESC`,
-      [employeeId]
+      params
     );
 
     return res.rows.map((r) => ({
@@ -731,10 +741,16 @@ export async function listWorkSheets(employeeId: string): Promise<WorkSheetSumma
       .order('created_at', { ascending: false });
     if (sErr) throw new Error(sErr.message);
 
-    const { data: entries, error: eErr } = await sb
+    let entryQuery = sb
       .from('work_entries')
       .select('sheet_id, image_qty, total, work_date')
       .eq('employee_id', employeeId);
+    if (dateFilter) {
+      entryQuery = entryQuery
+        .gte('work_date', dateFilter.startDate)
+        .lte('work_date', dateFilter.endDate);
+    }
+    const { data: entries, error: eErr } = await entryQuery;
     if (eErr) throw new Error(eErr.message);
 
     const agg = new Map<
