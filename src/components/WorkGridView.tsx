@@ -165,36 +165,58 @@ export function WorkGridView({
   const focusNextKeyRef = useRef<string | null>(null);
   const descInputsRef = useRef<Map<string, HTMLInputElement>>(new Map());
 
-  const loadSheets = useCallback(async () => {
-    setSheetsLoading(true);
-    try {
-      const res = await api.getWorkSheets(token, {
-        employeeId: isAdmin ? effectiveEmployeeId : undefined,
-        startDate: filter.startDate,
-        endDate: filter.endDate,
-      });
-      setSheets(res.sheets);
-    } catch (err) {
-      onNotify(
-        err instanceof ApiError
-          ? err.message
-          : bi(
-              'কাজের শিটগুলো লোড করতে সমস্যা হয়েছে।',
-              'Failed to load work sheets.'
-            )
-      );
-    } finally {
-      setSheetsLoading(false);
-    }
-  }, [
-    token,
-    isAdmin,
-    effectiveEmployeeId,
-    filter.startDate,
-    filter.endDate,
-    onNotify,
-    bi,
-  ]);
+  const sheetsAbortRef = useRef<AbortController | null>(null);
+  const lastRefreshTriggerRef = useRef(refreshTrigger);
+
+  const loadSheets = useCallback(
+    async (options?: { fresh?: boolean }) => {
+      sheetsAbortRef.current?.abort();
+      const controller = new AbortController();
+      sheetsAbortRef.current = controller;
+
+      setSheetsLoading(true);
+      try {
+        const res = await api.getWorkSheets(
+          token,
+          {
+            employeeId: isAdmin ? effectiveEmployeeId : undefined,
+            startDate: filter.startDate,
+            endDate: filter.endDate,
+            fresh: options?.fresh,
+          },
+          controller.signal
+        );
+        if (!controller.signal.aborted) {
+          setSheets(res.sheets);
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        onNotify(
+          err instanceof ApiError
+            ? err.message
+            : bi(
+                'কাজের শিটগুলো লোড করতে সমস্যা হয়েছে।',
+                'Failed to load work sheets.'
+              )
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setSheetsLoading(false);
+        }
+      }
+    },
+    [
+      token,
+      isAdmin,
+      effectiveEmployeeId,
+      filter.startDate,
+      filter.endDate,
+      onNotify,
+      bi,
+    ]
+  );
 
   // Reset active sheet ONLY when switching employees
   useEffect(() => {
@@ -203,9 +225,25 @@ export function WorkGridView({
     setEntrySearch('');
   }, [effectiveEmployeeId]);
 
-  // Reload sheets on employee change, period filter change, or global Data Update
+  // Debounced reload on filter/employee change, or immediate fresh reload on Data Update
   useEffect(() => {
-    void loadSheets();
+    const isManualRefresh = refreshTrigger !== lastRefreshTriggerRef.current;
+    lastRefreshTriggerRef.current = refreshTrigger;
+
+    if (isManualRefresh) {
+      void loadSheets({ fresh: true });
+      return () => {
+        sheetsAbortRef.current?.abort();
+      };
+    }
+
+    const timer = setTimeout(() => {
+      void loadSheets();
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      sheetsAbortRef.current?.abort();
+    };
   }, [loadSheets, refreshTrigger]);
 
   const activeSheet = useMemo(
@@ -219,33 +257,44 @@ export function WorkGridView({
       setRows([]);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     async function loadEntries() {
       setEntriesLoading(true);
       try {
-        const res = await api.getWorkEntries(token, {
-          employeeId: isAdmin ? effectiveEmployeeId : undefined,
-          sheetId: activeSheetId!,
-        });
-        if (!active) return;
-        setRows(res.entries.map(toGridRow));
-      } catch (err) {
-        if (!active) return;
-        onNotify(
-          err instanceof ApiError
-            ? err.message
-            : bi(
-                'শিটের কাজের তালিকা লোড করা যায়নি।',
-                'Could not load work sheet entries.'
-              )
+        const res = await api.getWorkEntries(
+          token,
+          {
+            employeeId: isAdmin ? effectiveEmployeeId : undefined,
+            sheetId: activeSheetId!,
+          },
+          controller.signal
         );
+        if (!controller.signal.aborted) {
+          setRows(res.entries.map(toGridRow));
+        }
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
+        if (!controller.signal.aborted) {
+          onNotify(
+            err instanceof ApiError
+              ? err.message
+              : bi(
+                  'শিটের কাজের তালিকা লোড করা যায়নি।',
+                  'Could not load work sheet entries.'
+                )
+          );
+        }
       } finally {
-        if (active) setEntriesLoading(false);
+        if (!controller.signal.aborted) {
+          setEntriesLoading(false);
+        }
       }
     }
     void loadEntries();
     return () => {
-      active = false;
+      controller.abort();
     };
   }, [token, isAdmin, effectiveEmployeeId, activeSheetId, refreshTrigger, onNotify, bi]);
 
@@ -496,7 +545,10 @@ export function WorkGridView({
     );
   }
 
-  async function saveRow(row: GridRow): Promise<boolean> {
+  async function saveRow(
+    row: GridRow,
+    options?: { deferReload?: boolean }
+  ): Promise<boolean> {
     if (!activeSheetId) return false;
     const { qty, rate } = parseRowNumbers(row);
     const trimmedDesc = row.description.trim();
@@ -556,8 +608,10 @@ export function WorkGridView({
         );
       }
 
-      onDataChanged();
-      void loadSheets();
+      if (!options?.deferReload) {
+        onDataChanged();
+        void loadSheets();
+      }
       setTimeout(() => {
         setRows((prev) =>
           prev.map((r) => (r.savedFlash ? { ...r, savedFlash: false } : r))
@@ -585,11 +639,13 @@ export function WorkGridView({
     setSavingAll(true);
     let saved = 0;
     for (const row of targets) {
-      const ok = await saveRow(row);
+      const ok = await saveRow(row, { deferReload: true });
       if (ok) saved += 1;
     }
     setSavingAll(false);
     if (saved > 0) {
+      onDataChanged();
+      void loadSheets();
       onNotify(
         bi(
           `${saved}টি সারি সফলভাবে সংরক্ষণ করা হয়েছে।`,

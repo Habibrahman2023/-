@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   FileSpreadsheet,
@@ -130,21 +130,40 @@ function AppShell() {
     };
   }, []);
 
+  const dashboardAbortRef = useRef<AbortController | null>(null);
+  const staffAbortRef = useRef<AbortController | null>(null);
+  const staffLoadedOnceRef = useRef(false);
+
   const loadDashboard = useCallback(
     async (
       authToken: string,
       range: 7 | 30 | 90,
-      filter: DashboardFilter
+      filter: DashboardFilter,
+      options?: { fresh?: boolean }
     ) => {
+      dashboardAbortRef.current?.abort();
+      const controller = new AbortController();
+      dashboardAbortRef.current = controller;
+
       setDashboardLoading(true);
       try {
-        const data = await api.getDashboard(authToken, {
-          range,
-          startDate: filter.startDate,
-          endDate: filter.endDate,
-        });
-        setDashboardData(data);
+        const data = await api.getDashboard(
+          authToken,
+          {
+            range,
+            startDate: filter.startDate,
+            endDate: filter.endDate,
+            fresh: options?.fresh,
+          },
+          controller.signal
+        );
+        if (!controller.signal.aborted) {
+          setDashboardData(data);
+        }
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
         if (err instanceof ApiError && err.status === 401) {
           setToken(null);
           setUser(null);
@@ -159,22 +178,43 @@ function AppShell() {
           );
         }
       } finally {
-        setDashboardLoading(false);
+        if (!controller.signal.aborted) {
+          setDashboardLoading(false);
+        }
       }
     },
     [notify, bi]
   );
 
   const loadStaff = useCallback(
-    async (authToken: string, filter: DashboardFilter) => {
+    async (
+      authToken: string,
+      filter: DashboardFilter,
+      options?: { fresh?: boolean }
+    ) => {
+      staffAbortRef.current?.abort();
+      const controller = new AbortController();
+      staffAbortRef.current = controller;
+
       setStaffLoading(true);
       try {
-        const res = await api.getStaff(authToken, {
-          startDate: filter.startDate,
-          endDate: filter.endDate,
-        });
-        setStaffList(res.staff);
+        const res = await api.getStaff(
+          authToken,
+          {
+            startDate: filter.startDate,
+            endDate: filter.endDate,
+            fresh: options?.fresh,
+          },
+          controller.signal
+        );
+        if (!controller.signal.aborted) {
+          setStaffList(res.staff);
+          staffLoadedOnceRef.current = true;
+        }
       } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          return;
+        }
         if (err instanceof ApiError && err.status === 401) {
           setToken(null);
           setUser(null);
@@ -189,23 +229,46 @@ function AppShell() {
           );
         }
       } finally {
-        setStaffLoading(false);
+        if (!controller.signal.aborted) {
+          setStaffLoading(false);
+        }
       }
     },
     [notify, bi]
   );
 
+  // Active-tab lazy load + debounce for Dashboard (avoids firing DB queries while on other tabs)
   useEffect(() => {
-    if (!token || !user) return;
-    void loadDashboard(token, dashboardRange, dashboardFilter);
-  }, [token, user, dashboardRange, dashboardFilter, loadDashboard]);
+    if (!token || !user || activeTab !== 'dashboard') return;
+    const timer = setTimeout(() => {
+      void loadDashboard(token, dashboardRange, dashboardFilter);
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      dashboardAbortRef.current?.abort();
+    };
+  }, [token, user, activeTab, dashboardRange, dashboardFilter, loadDashboard]);
 
+  // Active-tab lazy load + debounce for Staff (also populates Admin switcher once on work-grid)
   useEffect(() => {
     if (!token || !user) return;
-    void loadStaff(token, dashboardFilter);
-  }, [token, user, dashboardFilter, loadStaff]);
+    const needsStaffForSwitcher =
+      activeTab === 'work-grid' &&
+      user.role === 'admin' &&
+      !staffLoadedOnceRef.current;
+    if (activeTab !== 'staff' && !needsStaffForSwitcher) return;
+
+    const timer = setTimeout(() => {
+      void loadStaff(token, dashboardFilter);
+    }, 180);
+    return () => {
+      clearTimeout(timer);
+      staffAbortRef.current?.abort();
+    };
+  }, [token, user, activeTab, dashboardFilter, loadStaff]);
 
   function handleAuthenticated(newToken: string, newUser: AuthUser) {
+    staffLoadedOnceRef.current = false;
     setToken(newToken);
     setUser(newUser);
     setActiveTab('dashboard');
@@ -216,6 +279,9 @@ function AppShell() {
   function handleLogout() {
     const currentToken = token;
     void api.logout(currentToken).catch(() => {});
+    dashboardAbortRef.current?.abort();
+    staffAbortRef.current?.abort();
+    staffLoadedOnceRef.current = false;
     setToken(null);
     setUser(null);
     setDashboardData(null);
@@ -228,19 +294,25 @@ function AppShell() {
 
   function handleDataChanged() {
     if (!token) return;
-    void loadDashboard(token, dashboardRange, dashboardFilter);
-    void loadStaff(token, dashboardFilter);
+    // Server cache is already invalidated on write; only reload the currently active tab
+    if (activeTab === 'dashboard') {
+      void loadDashboard(token, dashboardRange, dashboardFilter, { fresh: true });
+    } else if (activeTab === 'staff') {
+      void loadStaff(token, dashboardFilter, { fresh: true });
+    }
   }
 
   async function handleGlobalRefresh() {
     if (!token || globalRefreshing) return;
     setGlobalRefreshing(true);
-    setRefreshTrigger((prev) => prev + 1);
     try {
-      await Promise.all([
-        loadDashboard(token, dashboardRange, dashboardFilter),
-        loadStaff(token, dashboardFilter),
-      ]);
+      if (activeTab === 'dashboard') {
+        await loadDashboard(token, dashboardRange, dashboardFilter, { fresh: true });
+      } else if (activeTab === 'staff') {
+        await loadStaff(token, dashboardFilter, { fresh: true });
+      } else if (activeTab === 'work-grid') {
+        setRefreshTrigger((prev) => prev + 1);
+      }
       notify(bi('ডাটা আপডেট করা হয়েছে।', 'Data updated.'));
     } finally {
       setGlobalRefreshing(false);
@@ -570,8 +642,7 @@ function AppShell() {
               filter={dashboardFilter}
               onChangeFilter={(nextFilter) => setDashboardFilter(nextFilter)}
               onReloadStaff={async () => {
-                await loadStaff(token, dashboardFilter);
-                await loadDashboard(token, dashboardRange, dashboardFilter);
+                await loadStaff(token, dashboardFilter, { fresh: true });
               }}
               onOpenWorkSheet={(employee) => {
                 setSelectedEmployeeId(employee.id);

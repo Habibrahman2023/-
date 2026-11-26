@@ -471,6 +471,7 @@ async function startServer(): Promise<void> {
         rangeDays,
         startDate,
         endDate,
+        skipCache: req.query.fresh === '1',
       });
       res.json(summary);
     } catch (err) {
@@ -487,10 +488,11 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: parsedDate.error });
         return;
       }
+      const skipCache = req.query.fresh === '1';
       const staff =
         req.user!.role === 'admin'
-          ? await listStaffWithTotals(undefined, parsedDate.dateFilter)
-          : await listStaffWithTotals(req.user!.id, parsedDate.dateFilter);
+          ? await listStaffWithTotals(undefined, parsedDate.dateFilter, skipCache)
+          : await listStaffWithTotals(req.user!.id, parsedDate.dateFilter, skipCache);
       res.json({ staff });
     } catch (err) {
       const mapped = mapPgError(err);
@@ -665,7 +667,12 @@ async function startServer(): Promise<void> {
         }
         targetEmployeeId = req.query.employeeId.trim();
       }
-      const sheets = await listWorkSheets(targetEmployeeId, parsedDate.dateFilter);
+      const skipCache = req.query.fresh === '1';
+      const sheets = await listWorkSheets(
+        targetEmployeeId,
+        parsedDate.dateFilter,
+        skipCache
+      );
       res.json({ sheets });
     } catch (err) {
       const mapped = mapPgError(err);

@@ -36,6 +36,61 @@ let pgPool: Pool | null = null;
 let supabaseAdmin: SupabaseClient | null = null;
 let schemaInitialized = false;
 
+// Bounded in-memory TTL cache to reduce repeated read pressure on Supabase Free Tier
+class TtlCache<T> {
+  private store = new Map<string, { value: T; expiresAt: number }>();
+  private maxEntries: number;
+  private ttlMs: number;
+
+  constructor(ttlMs: number, maxEntries = 300) {
+    this.ttlMs = ttlMs;
+    this.maxEntries = maxEntries;
+  }
+
+  get(key: string): T | undefined {
+    const entry = this.store.get(key);
+    if (!entry) return undefined;
+    if (Date.now() > entry.expiresAt) {
+      this.store.delete(key);
+      return undefined;
+    }
+    return entry.value;
+  }
+
+  set(key: string, value: T): void {
+    if (this.store.size >= this.maxEntries && !this.store.has(key)) {
+      const oldestKey = this.store.keys().next().value;
+      if (oldestKey !== undefined) {
+        this.store.delete(oldestKey);
+      }
+    }
+    this.store.set(key, { value, expiresAt: Date.now() + this.ttlMs });
+  }
+
+  delete(key: string): void {
+    this.store.delete(key);
+  }
+
+  clear(): void {
+    this.store.clear();
+  }
+}
+
+const userByIdCache = new TtlCache<UserRecord | null>(60_000, 250);
+const readQueryCache = new TtlCache<unknown>(30_000, 400);
+
+function invalidateDataCaches(): void {
+  readQueryCache.clear();
+}
+
+function invalidateUserCache(userId?: string): void {
+  if (userId) {
+    userByIdCache.delete(userId);
+  } else {
+    userByIdCache.clear();
+  }
+}
+
 function getConnectionMode(): 'postgres' | 'supabase-rest' | 'unconfigured' {
   if (DATABASE_URL) return 'postgres';
   if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) return 'supabase-rest';
@@ -49,9 +104,10 @@ function getPool(): Pool {
     pgPool = new Pool({
       connectionString: DATABASE_URL,
       ssl: isLocal ? undefined : { rejectUnauthorized: false },
-      max: 10,
-      idleTimeoutMillis: 30000,
+      max: 5,
+      idleTimeoutMillis: 15000,
       connectionTimeoutMillis: 8000,
+      allowExitOnIdle: true,
     });
   }
   return pgPool;
@@ -122,6 +178,9 @@ export async function ensureSchema(): Promise<void> {
 
     CREATE INDEX IF NOT EXISTS idx_work_entries_employee_date
       ON work_entries (employee_id, work_date, created_at);
+
+    CREATE INDEX IF NOT EXISTS idx_work_entries_work_date
+      ON work_entries (work_date, employee_id);
 
     CREATE INDEX IF NOT EXISTS idx_work_entries_sheet_date
       ON work_entries (sheet_id, work_date, created_at);
@@ -322,6 +381,11 @@ export async function findUserByIdentifier(identifier: string): Promise<UserReco
 }
 
 export async function findUserById(id: string): Promise<UserRecord | null> {
+  const cached = userByIdCache.get(id);
+  if (cached !== undefined) {
+    return cached;
+  }
+
   const mode = getConnectionMode();
   if (mode === 'postgres') {
     await ensureSchema();
@@ -332,7 +396,9 @@ export async function findUserById(id: string): Promise<UserRecord | null> {
        LIMIT 1`,
       [id]
     );
-    return res.rows[0] ? mapUserRow(res.rows[0]) : null;
+    const result = res.rows[0] ? mapUserRow(res.rows[0]) : null;
+    userByIdCache.set(id, result);
+    return result;
   }
 
   if (mode === 'supabase-rest') {
@@ -342,7 +408,9 @@ export async function findUserById(id: string): Promise<UserRecord | null> {
       .eq('id', id)
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return data ? mapUserRow(data) : null;
+    const result = data ? mapUserRow(data) : null;
+    userByIdCache.set(id, result);
+    return result;
   }
 
   throw new Error('Supabase database is not configured.');
@@ -365,6 +433,8 @@ export async function createUser(input: {
       [input.name, input.phone, input.email, input.passwordHash, input.role]
     );
     const rec = mapUserRow(res.rows[0]);
+    userByIdCache.set(rec.id, rec);
+    invalidateDataCaches();
     return {
       id: rec.id,
       name: rec.name,
@@ -389,6 +459,8 @@ export async function createUser(input: {
       .single();
     if (error) throw new Error(error.message);
     const rec = mapUserRow(data);
+    userByIdCache.set(rec.id, rec);
+    invalidateDataCaches();
     return {
       id: rec.id,
       name: rec.name,
@@ -420,6 +492,8 @@ export async function updateStaffProfile(input: {
     );
     if (!res.rows[0]) return null;
     const rec = mapUserRow(res.rows[0]);
+    userByIdCache.set(rec.id, rec);
+    invalidateDataCaches();
     return {
       id: rec.id,
       name: rec.name,
@@ -445,6 +519,8 @@ export async function updateStaffProfile(input: {
     if (error) throw new Error(error.message);
     if (!data) return null;
     const rec = mapUserRow(data);
+    userByIdCache.set(rec.id, rec);
+    invalidateDataCaches();
     return {
       id: rec.id,
       name: rec.name,
@@ -472,7 +548,9 @@ export async function updateStaffPassword(
        RETURNING id`,
       [passwordHash, staffId]
     );
-    return res.rowCount !== null && res.rowCount > 0;
+    const updated = res.rowCount !== null && res.rowCount > 0;
+    if (updated) invalidateUserCache(staffId);
+    return updated;
   }
 
   if (mode === 'supabase-rest') {
@@ -483,7 +561,9 @@ export async function updateStaffPassword(
       .eq('role', 'staff')
       .select('id');
     if (error) throw new Error(error.message);
-    return Array.isArray(data) && data.length > 0;
+    const updated = Array.isArray(data) && data.length > 0;
+    if (updated) invalidateUserCache(staffId);
+    return updated;
   }
 
   throw new Error('Supabase database is not configured.');
@@ -497,7 +577,12 @@ export async function deleteStaffUser(staffId: string): Promise<boolean> {
       `DELETE FROM app_users WHERE id = $1 AND role = 'staff' RETURNING id`,
       [staffId]
     );
-    return res.rowCount !== null && res.rowCount > 0;
+    const deleted = res.rowCount !== null && res.rowCount > 0;
+    if (deleted) {
+      invalidateUserCache(staffId);
+      invalidateDataCaches();
+    }
+    return deleted;
   }
 
   if (mode === 'supabase-rest') {
@@ -508,7 +593,12 @@ export async function deleteStaffUser(staffId: string): Promise<boolean> {
       .eq('role', 'staff')
       .select('id');
     if (error) throw new Error(error.message);
-    return Array.isArray(data) && data.length > 0;
+    const deleted = Array.isArray(data) && data.length > 0;
+    if (deleted) {
+      invalidateUserCache(staffId);
+      invalidateDataCaches();
+    }
+    return deleted;
   }
 
   throw new Error('Supabase database is not configured.');
@@ -516,8 +606,15 @@ export async function deleteStaffUser(staffId: string): Promise<boolean> {
 
 export async function listStaffWithTotals(
   onlyUserId?: string,
-  dateFilter?: { startDate: string; endDate: string }
+  dateFilter?: { startDate: string; endDate: string },
+  skipCache = false
 ): Promise<StaffSummary[]> {
+  const cacheKey = `staff:${onlyUserId ?? 'all'}:${dateFilter?.startDate ?? ''}:${dateFilter?.endDate ?? ''}`;
+  if (!skipCache) {
+    const cached = readQueryCache.get(cacheKey) as StaffSummary[] | undefined;
+    if (cached) return cached;
+  }
+
   const mode = getConnectionMode();
   if (mode === 'postgres') {
     await ensureSchema();
@@ -569,12 +666,12 @@ export async function listStaffWithTotals(
       params
     );
 
-    return res.rows.map((r) => ({
+    const mapped = res.rows.map((r) => ({
       id: String(r.id),
       name: String(r.name),
       phone: String(r.phone),
       email: String(r.email),
-      role: r.role === 'admin' ? 'admin' : 'staff',
+      role: r.role === 'admin' ? ('admin' as const) : ('staff' as const),
       createdAt:
         r.created_at instanceof Date ? r.created_at.toISOString() : String(r.created_at),
       totalAmount: Number(r.total_amount ?? 0),
@@ -587,6 +684,8 @@ export async function listStaffWithTotals(
           : String(r.last_work_date).slice(0, 10)
         : null,
     }));
+    readQueryCache.set(cacheKey, mapped);
+    return mapped;
   }
 
   if (mode === 'supabase-rest') {
@@ -650,7 +749,7 @@ export async function listStaffWithTotals(
       agg.set(empId, prev);
     }
 
-    return (users ?? [])
+    const mapped = (users ?? [])
       .map((u) => {
         const uid = String(u.id);
         const stats = agg.get(uid) ?? {
@@ -671,6 +770,8 @@ export async function listStaffWithTotals(
         };
       })
       .sort((a, b) => b.totalAmount - a.totalAmount);
+    readQueryCache.set(cacheKey, mapped);
+    return mapped;
   }
 
   throw new Error('Supabase database is not configured.');
@@ -680,8 +781,15 @@ export async function listStaffWithTotals(
 
 export async function listWorkSheets(
   employeeId: string,
-  dateFilter?: { startDate: string; endDate: string }
+  dateFilter?: { startDate: string; endDate: string },
+  skipCache = false
 ): Promise<WorkSheetSummary[]> {
+  const cacheKey = `sheets:${employeeId}:${dateFilter?.startDate ?? ''}:${dateFilter?.endDate ?? ''}`;
+  if (!skipCache) {
+    const cached = readQueryCache.get(cacheKey) as WorkSheetSummary[] | undefined;
+    if (cached) return cached;
+  }
+
   const mode = getConnectionMode();
   if (mode === 'postgres') {
     await ensureSchema();
@@ -712,7 +820,7 @@ export async function listWorkSheets(
       params
     );
 
-    return res.rows.map((r) => ({
+    const mapped: WorkSheetSummary[] = res.rows.map((r) => ({
       id: String(r.id),
       employeeId: String(r.employee_id),
       name: String(r.name),
@@ -730,6 +838,8 @@ export async function listWorkSheets(
       updatedAt:
         r.updated_at instanceof Date ? r.updated_at.toISOString() : String(r.updated_at),
     }));
+    readQueryCache.set(cacheKey, mapped);
+    return mapped;
   }
 
   if (mode === 'supabase-rest') {
@@ -776,7 +886,7 @@ export async function listWorkSheets(
       agg.set(sid, prev);
     }
 
-    return (sheets ?? []).map((s) => {
+    const mapped: WorkSheetSummary[] = (sheets ?? []).map((s) => {
       const sid = String(s.id);
       const stats = agg.get(sid) ?? {
         totalAmount: 0,
@@ -794,6 +904,8 @@ export async function listWorkSheets(
         ...stats,
       };
     });
+    readQueryCache.set(cacheKey, mapped);
+    return mapped;
   }
 
   throw new Error('Supabase database is not configured.');
@@ -849,6 +961,7 @@ export async function createWorkSheet(input: {
       [input.employeeId, input.name]
     );
     const r = res.rows[0];
+    invalidateDataCaches();
     return {
       id: String(r.id),
       employeeId: String(r.employee_id),
@@ -876,6 +989,7 @@ export async function createWorkSheet(input: {
       .select('id, employee_id, name, payment_status, created_at, updated_at')
       .single();
     if (error) throw new Error(error.message);
+    invalidateDataCaches();
     return {
       id: String(data.id),
       employeeId: String(data.employee_id),
@@ -916,6 +1030,7 @@ export async function renameWorkSheet(input: {
       params
     );
     if (!res.rows[0]) return null;
+    invalidateDataCaches();
     return { id: String(res.rows[0].id), name: String(res.rows[0].name) };
   }
 
@@ -930,6 +1045,7 @@ export async function renameWorkSheet(input: {
     const { data, error } = await q.select('id, name').maybeSingle();
     if (error) throw new Error(error.message);
     if (!data) return null;
+    invalidateDataCaches();
     return { id: String(data.id), name: String(data.name) };
   }
 
@@ -951,6 +1067,7 @@ export async function updateWorkSheetPaymentStatus(input: {
       [input.paymentStatus, input.id]
     );
     if (!res.rows[0]) return null;
+    invalidateDataCaches();
     return {
       id: String(res.rows[0].id),
       paymentStatus: res.rows[0].payment_status === 'paid' ? 'paid' : 'unpaid',
@@ -969,6 +1086,7 @@ export async function updateWorkSheetPaymentStatus(input: {
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!data) return null;
+    invalidateDataCaches();
     return {
       id: String(data.id),
       paymentStatus: data.payment_status === 'paid' ? 'paid' : 'unpaid',
@@ -996,7 +1114,9 @@ export async function deleteWorkSheet(input: {
       `DELETE FROM work_sheets WHERE id = $1${ownerClause} RETURNING id`,
       params
     );
-    return res.rowCount !== null && res.rowCount > 0;
+    const deleted = res.rowCount !== null && res.rowCount > 0;
+    if (deleted) invalidateDataCaches();
+    return deleted;
   }
 
   if (mode === 'supabase-rest') {
@@ -1006,7 +1126,9 @@ export async function deleteWorkSheet(input: {
     }
     const { data, error } = await q.select('id');
     if (error) throw new Error(error.message);
-    return Array.isArray(data) && data.length > 0;
+    const deleted = Array.isArray(data) && data.length > 0;
+    if (deleted) invalidateDataCaches();
+    return deleted;
   }
 
   throw new Error('Supabase database is not configured.');
@@ -1077,9 +1199,16 @@ export async function getDashboardSummary(input: {
   rangeDays: number;
   startDate?: string;
   endDate?: string;
+  skipCache?: boolean;
 }): Promise<DashboardData> {
   const days = input.rangeDays === 7 || input.rangeDays === 90 ? input.rangeDays : 30;
   const hasCustomFilter = Boolean(input.startDate && input.endDate);
+  const cacheKey = `dash:${input.role}:${input.role === 'admin' ? 'all' : input.userId}:${days}:${input.startDate ?? ''}:${input.endDate ?? ''}`;
+
+  if (!input.skipCache) {
+    const cached = readQueryCache.get(cacheKey) as DashboardData | undefined;
+    if (cached) return cached;
+  }
 
   const today = new Date();
   today.setUTCHours(0, 0, 0, 0);
@@ -1169,7 +1298,8 @@ export async function getDashboardSummary(input: {
           undefined,
           hasCustomFilter
             ? { startDate: seriesStartIso, endDate: seriesEndIso }
-            : undefined
+            : undefined,
+          input.skipCache
         )
       : [];
 
@@ -1201,7 +1331,7 @@ export async function getDashboardSummary(input: {
       ? Number(t.filtered_entries ?? 0)
       : Number(t.total_entries ?? 0);
 
-    return {
+    const result: DashboardData = {
       scope: isAdmin ? 'all' : 'self',
       rangeDays: days,
       startDate: hasCustomFilter ? seriesStartIso : null,
@@ -1222,6 +1352,8 @@ export async function getDashboardSummary(input: {
         entryCount: s.entryCount,
       })),
     };
+    readQueryCache.set(cacheKey, result);
+    return result;
   }
 
   if (mode === 'supabase-rest') {
@@ -1262,11 +1394,12 @@ export async function getDashboardSummary(input: {
           undefined,
           hasCustomFilter
             ? { startDate: seriesStartIso, endDate: seriesEndIso }
-            : undefined
+            : undefined,
+          input.skipCache
         )
       : [];
 
-    return {
+    const result: DashboardData = {
       scope: isAdmin ? 'all' : 'self',
       rangeDays: days,
       startDate: hasCustomFilter ? seriesStartIso : null,
@@ -1287,6 +1420,8 @@ export async function getDashboardSummary(input: {
         entryCount: s.entryCount,
       })),
     };
+    readQueryCache.set(cacheKey, result);
+    return result;
   }
 
   throw new Error('Supabase database is not configured.');
@@ -1403,6 +1538,7 @@ export async function createWorkEntry(input: {
         input.workDate,
       ]
     );
+    invalidateDataCaches();
     return mapWorkRow(res.rows[0]);
   }
 
@@ -1422,6 +1558,7 @@ export async function createWorkEntry(input: {
       .select('id, employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date, created_at, updated_at')
       .single();
     if (error) throw new Error(error.message);
+    invalidateDataCaches();
     return mapWorkRow(data);
   }
 
@@ -1471,7 +1608,9 @@ export async function updateWorkEntry(input: {
        RETURNING id, employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date, created_at, updated_at`,
       params
     );
-    return res.rows[0] ? mapWorkRow(res.rows[0]) : null;
+    if (!res.rows[0]) return null;
+    invalidateDataCaches();
+    return mapWorkRow(res.rows[0]);
   }
 
   if (mode === 'supabase-rest') {
@@ -1496,7 +1635,9 @@ export async function updateWorkEntry(input: {
       .select('id, employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date, created_at, updated_at')
       .maybeSingle();
     if (error) throw new Error(error.message);
-    return data ? mapWorkRow(data) : null;
+    if (!data) return null;
+    invalidateDataCaches();
+    return mapWorkRow(data);
   }
 
   throw new Error('Supabase database is not configured.');
@@ -1521,7 +1662,9 @@ export async function deleteWorkEntry(input: {
       `DELETE FROM work_entries WHERE id = $1${ownerClause} RETURNING id`,
       params
     );
-    return res.rowCount !== null && res.rowCount > 0;
+    const deleted = res.rowCount !== null && res.rowCount > 0;
+    if (deleted) invalidateDataCaches();
+    return deleted;
   }
 
   if (mode === 'supabase-rest') {
@@ -1531,7 +1674,9 @@ export async function deleteWorkEntry(input: {
     }
     const { data, error } = await q.select('id');
     if (error) throw new Error(error.message);
-    return Array.isArray(data) && data.length > 0;
+    const deleted = Array.isArray(data) && data.length > 0;
+    if (deleted) invalidateDataCaches();
+    return deleted;
   }
 
   throw new Error('Supabase database is not configured.');
