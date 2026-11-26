@@ -24,7 +24,9 @@ async function request<T>(
     body?: unknown;
   } = {}
 ): Promise<T> {
-  const headers: Record<string, string> = {};
+  const headers: Record<string, string> = {
+    'X-Requested-With': 'StudioLedger',
+  };
   if (options.body !== undefined) {
     headers['Content-Type'] = 'application/json';
   }
@@ -35,6 +37,7 @@ async function request<T>(
   const res = await fetch(path, {
     method: options.method ?? 'GET',
     headers,
+    credentials: 'include',
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
@@ -68,7 +71,14 @@ export const api = {
       body: payload,
     }),
 
-  getMe: (token: string) => request<{ user: AuthUser }>('/api/auth/me', { token }),
+  getMe: (token?: string) =>
+    request<{ user: AuthUser; token: string }>('/api/auth/me', { token }),
+
+  logout: (token?: string | null) =>
+    request<{ ok: boolean }>('/api/auth/logout', {
+      method: 'POST',
+      token,
+    }),
 
   getDashboard: (
     token: string,

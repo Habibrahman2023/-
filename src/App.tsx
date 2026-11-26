@@ -4,6 +4,7 @@ import {
   FileSpreadsheet,
   FileText,
   Home,
+  Loader2,
   LogOut,
   Menu,
   Moon,
@@ -37,9 +38,10 @@ type NavTab = 'dashboard' | 'staff' | 'work-grid';
 function AppShell() {
   const { bi } = useLanguage();
 
-  // In-memory session state (never persisted in localStorage/sessionStorage)
+  // In-memory session state restored securely from server HttpOnly cookie on refresh
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
+  const [sessionChecking, setSessionChecking] = useState(true);
 
   const [dbStatus, setDbStatus] = useState<DbStatus | null>(null);
   const [statusLoading, setStatusLoading] = useState(true);
@@ -103,6 +105,30 @@ function AppShell() {
   useEffect(() => {
     void loadDbStatus();
   }, [loadDbStatus]);
+
+  // Restore active session from HttpOnly cookie after browser refresh
+  useEffect(() => {
+    let active = true;
+    async function restoreSession() {
+      try {
+        const res = await api.getMe();
+        if (!active) return;
+        if (res.user && res.token) {
+          setToken(res.token);
+          setUser(res.user);
+          setSelectedEmployeeId(res.user.role === 'staff' ? res.user.id : null);
+        }
+      } catch {
+        // Not signed in or session expired — AuthGate will render
+      } finally {
+        if (active) setSessionChecking(false);
+      }
+    }
+    void restoreSession();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const loadDashboard = useCallback(
     async (
@@ -185,6 +211,8 @@ function AppShell() {
   }
 
   function handleLogout() {
+    const currentToken = token;
+    void api.logout(currentToken).catch(() => {});
     setToken(null);
     setUser(null);
     setDashboardData(null);
@@ -214,6 +242,19 @@ function AppShell() {
     } finally {
       setGlobalRefreshing(false);
     }
+  }
+
+  if (sessionChecking) {
+    return (
+      <div className="min-h-screen bg-[#F5F6FA] dark:bg-[#0F172A] flex items-center justify-center">
+        <div className="flex flex-col items-center gap-3 text-slate-500 dark:text-slate-400">
+          <Loader2 className="w-7 h-7 animate-spin text-[#5B52E5] dark:text-[#60A5FA]" />
+          <span className="text-xs font-medium">
+            {bi('লোড হচ্ছে...', 'Loading...')}
+          </span>
+        </div>
+      </div>
+    );
   }
 
   if (!token || !user) {

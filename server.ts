@@ -37,6 +37,96 @@ import type { AuthUser } from './src/types.ts';
 
 interface AuthedRequest extends Request {
   user?: AuthUser;
+  sessionToken?: string;
+}
+
+const SESSION_COOKIE_NAME = 'studio_ledger_session';
+const SESSION_COOKIE_MAX_AGE_SEC = 7 * 24 * 60 * 60;
+
+function isSecureRequest(req: Request): boolean {
+  const forwardedProto = String(req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  const origin = String(req.headers.origin || '').toLowerCase();
+  const referer = String(req.headers.referer || '').toLowerCase();
+  return (
+    req.secure ||
+    forwardedProto === 'https' ||
+    origin.startsWith('https://') ||
+    referer.startsWith('https://')
+  );
+}
+
+function readCookie(req: Request, name: string): string | null {
+  const header = req.headers.cookie;
+  if (!header) return null;
+  const pairs = header.split(';');
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx === -1) continue;
+    const key = pair.slice(0, eqIdx).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(pair.slice(eqIdx + 1).trim());
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+function setSessionCookie(req: Request, res: Response, token: string): void {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    `Max-Age=${SESSION_COOKIE_MAX_AGE_SEC}`,
+    'HttpOnly',
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function clearSessionCookie(req: Request, res: Response): void {
+  const secure = isSecureRequest(req);
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    'Path=/',
+    'Max-Age=0',
+    'HttpOnly',
+  ];
+  if (secure) {
+    parts.push('Secure', 'SameSite=None', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+function hasValidCsrfProof(req: Request): boolean {
+  if (req.headers['x-requested-with'] === 'StudioLedger') {
+    return true;
+  }
+  const origin = req.headers.origin;
+  if (!origin) return false;
+  try {
+    const originHost = new URL(origin).host.toLowerCase();
+    const expectedHost = String(
+      req.headers['x-forwarded-host'] || req.headers.host || ''
+    )
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+    return Boolean(expectedHost && originHost === expectedHost);
+  } catch {
+    return false;
+  }
 }
 
 const UUID_REGEX =
@@ -137,14 +227,40 @@ async function requireAuth(
   next: NextFunction
 ): Promise<void> {
   const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  let token = '';
+  let authenticatedViaCookie = false;
+
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    token = authHeader.slice(7).trim();
+  } else {
+    const cookieToken = readCookie(req, SESSION_COOKIE_NAME);
+    if (cookieToken) {
+      token = cookieToken;
+      authenticatedViaCookie = true;
+    }
+  }
+
+  if (!token) {
     res.status(401).json({ error: 'অনুগ্রহ করে আগে লগইন করুন।' });
     return;
   }
 
-  const token = authHeader.slice(7).trim();
+  // Enforce CSRF check on cookie-authenticated state-changing requests
+  const method = req.method.toUpperCase();
+  if (
+    authenticatedViaCookie &&
+    (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') &&
+    !hasValidCsrfProof(req)
+  ) {
+    res.status(403).json({ error: 'অনুরোধটি যাচাই করা যায়নি।' });
+    return;
+  }
+
   const payload = verifySessionToken(token);
   if (!payload) {
+    if (authenticatedViaCookie) {
+      clearSessionCookie(req, res);
+    }
     res.status(401).json({ error: 'সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার লগইন করুন।' });
     return;
   }
@@ -152,6 +268,9 @@ async function requireAuth(
   try {
     const user = await findUserById(payload.sub);
     if (!user) {
+      if (authenticatedViaCookie) {
+        clearSessionCookie(req, res);
+      }
       res.status(401).json({ error: 'ব্যবহারকারী খুঁজে পাওয়া যায়নি।' });
       return;
     }
@@ -163,6 +282,7 @@ async function requireAuth(
       role: user.role,
       createdAt: user.createdAt,
     };
+    req.sessionToken = token;
     next();
   } catch (err) {
     const mapped = mapPgError(err);
@@ -234,6 +354,7 @@ async function startServer(): Promise<void> {
         role: 'admin',
       });
       const token = signSessionToken(user.id, user.role);
+      setSessionCookie(req, res, token);
       res.status(201).json({ token, user });
     } catch (err) {
       const mapped = mapPgError(err);
@@ -268,6 +389,7 @@ async function startServer(): Promise<void> {
         createdAt: record.createdAt,
       };
       const token = signSessionToken(user.id, user.role);
+      setSessionCookie(req, res, token);
       res.json({ token, user });
     } catch (err) {
       const mapped = mapPgError(err);
@@ -275,8 +397,18 @@ async function startServer(): Promise<void> {
     }
   });
 
+  // Logout (Clears HttpOnly session cookie)
+  app.post('/api/auth/logout', (req, res) => {
+    if (!hasValidCsrfProof(req)) {
+      res.status(403).json({ error: 'অনুরোধটি যাচাই করা যায়নি।' });
+      return;
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
   app.get('/api/auth/me', requireAuth, (req: AuthedRequest, res) => {
-    res.json({ user: req.user });
+    res.json({ user: req.user, token: req.sessionToken });
   });
 
   // Dashboard (Scoped by role: Admin sees all combined; Staff sees only own; optional date filter)
