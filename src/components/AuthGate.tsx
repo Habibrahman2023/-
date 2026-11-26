@@ -9,6 +9,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { api, ApiError } from '../lib/api.ts';
+import { LanguageToggle, useLanguage } from '../lib/i18n.tsx';
 import type { AuthUser, DbStatus } from '../types.ts';
 
 interface AuthGateProps {
@@ -24,6 +25,7 @@ export function AuthGate({
   onRefreshStatus,
   onAuthenticated,
 }: AuthGateProps) {
+  const { bi } = useLanguage();
   const canAdminSignUp = dbStatus ? !dbStatus.hasAdmin : false;
   const [mode, setMode] = useState<'login' | 'signup'>(
     dbStatus && dbStatus.connected && !dbStatus.hasAdmin ? 'signup' : 'login'
@@ -66,7 +68,12 @@ export function AuthGate({
       if (err instanceof ApiError) {
         setError(err.message);
       } else {
-        setError('লগইন বা সাইন আপ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।');
+        setError(
+          bi(
+            'লগইন বা সাইন আপ করতে সমস্যা হয়েছে। আবার চেষ্টা করুন।',
+            'Failed to sign in or sign up. Please try again.'
+          )
+        );
       }
     } finally {
       setSubmitting(false);
@@ -90,26 +97,46 @@ export function AuthGate({
 
             <div className="space-y-3">
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white leading-tight [text-wrap:balance]">
-                কাজের হিসাব ও স্টাফ বিলিং এক জায়গায়।
+                {bi(
+                  'কাজের হিসাব ও স্টাফ বিলিং এক জায়গায়।',
+                  'Work tracking & staff billing in one place.'
+                )}
               </h1>
               <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-                কর্মচারীরা স্প্রেডশিট গ্রিডে তাদের করা ইমেজ ও কাজের তালিকা যুক্ত করবেন, আর
-                ড্যাশবোর্ডে সরাসরি সবার মোট টাকার (৳) হিসাব পাওয়া যাবে।
+                {bi(
+                  'কর্মচারীরা স্প্রেডশিট গ্রিডে তাদের করা ইমেজ ও কাজের তালিকা যুক্ত করবেন, আর ড্যাশবোর্ডে সরাসরি সবার মোট টাকার (৳) হিসাব পাওয়া যাবে।',
+                  'Staff log their completed images and work items in structured spreadsheet grids while the dashboard tracks combined totals in BDT (৳).'
+                )}
               </p>
             </div>
 
             <div className="space-y-3 pt-2 border-t border-slate-200/70 dark:border-slate-800 text-sm text-slate-700 dark:text-slate-300">
               <div className="flex items-start gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-[#5B52E5] dark:text-[#60A5FA] mt-0.5 shrink-0" />
-                <span>অ্যাডমিন সবার মোট টাকা ও প্রতিটি কর্মচারীর আলাদা শিট দেখতে পারবেন</span>
+                <span>
+                  {bi(
+                    'অ্যাডমিন সবার মোট টাকা ও প্রতিটি কর্মচারীর আলাদা শিট দেখতে পারবেন',
+                    'Admins view combined totals and every employee’s individual work sheets'
+                  )}
+                </span>
               </div>
               <div className="flex items-start gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-[#5B52E5] dark:text-[#60A5FA] mt-0.5 shrink-0" />
-                <span>কর্মচারীরা লগইন করে শুধু নিজেদের কাজের হিসাব ও গ্রিড দেখবেন</span>
+                <span>
+                  {bi(
+                    'কর্মচারীরা লগইন করে শুধু নিজেদের কাজের হিসাব ও গ্রিড দেখবেন',
+                    'Staff sign in to view and manage only their own work sheets and totals'
+                  )}
+                </span>
               </div>
               <div className="flex items-start gap-2.5">
                 <CheckCircle2 className="w-4 h-4 text-[#5B52E5] dark:text-[#60A5FA] mt-0.5 shrink-0" />
-                <span>ক্রমিক, বিবরণ, ইমেজ সংখ্যা, দর ও মোট টাকার তাৎক্ষণিক হিসাব</span>
+                <span>
+                  {bi(
+                    'ক্রমিক, বিবরণ, ইমেজ সংখ্যা, দর ও মোট টাকার তাৎক্ষণিক হিসাব',
+                    'Instant calculation of serial, description, image qty, rate, and totals'
+                  )}
+                </span>
               </div>
             </div>
           </div>
@@ -129,7 +156,12 @@ export function AuthGate({
               <div className="flex items-start justify-between gap-3">
                 <div className="flex items-center gap-2 font-semibold">
                   <Database className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" />
-                  <span>Supabase কানেকশন সেটআপ প্রয়োজন</span>
+                  <span>
+                    {bi(
+                      'Supabase কানেকশন সেটআপ প্রয়োজন',
+                      'Supabase Connection Setup Required'
+                    )}
+                  </span>
                 </div>
                 <button
                   type="button"
@@ -137,12 +169,14 @@ export function AuthGate({
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-900 dark:text-amber-300 hover:text-amber-700 dark:hover:text-amber-200 whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
-                  রিফ্রেশ
+                  {bi('রিফ্রেশ', 'Refresh')}
                 </button>
               </div>
               <p className="text-xs text-amber-900 dark:text-amber-200/90 leading-relaxed">
-                অ্যাপটি চালানোর জন্য AI Studio-এর <strong>Settings → Secrets</strong> প্যানেলে
-                আপনার Supabase প্রজেক্টের নিচের ৪টি ভেরিয়েবল যোগ করে সার্ভার রিস্টার্ট করুন:
+                {bi(
+                  'অ্যাপটি চালানোর জন্য AI Studio-এর Settings → Secrets প্যানেলে আপনার Supabase প্রজেক্টের নিচের ৪টি ভেরিয়েবল যোগ করে সার্ভার রিস্টার্ট করুন:',
+                  'Add these 4 Supabase variables in AI Studio Settings → Secrets and restart the server:'
+                )}
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 font-mono text-xs text-amber-950 dark:text-amber-100 bg-white/80 dark:bg-[#0B0F19]/80 rounded-lg border border-amber-200/80 dark:border-amber-800/60 p-2.5">
                 <span>SUPABASE_URL</span>
@@ -152,14 +186,14 @@ export function AuthGate({
               </div>
               {dbStatus.error && (
                 <p className="text-xs text-red-700 dark:text-red-400 font-mono break-all">
-                  ত্রুটি: {dbStatus.error}
+                  {bi('ত্রুটি:', 'Error:')} {dbStatus.error}
                 </p>
               )}
             </div>
           )}
 
-          {/* Mode Tabs */}
-          <div className="flex items-center justify-between gap-4 mb-6">
+          {/* Mode Tabs + Language Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-6">
             <div className="inline-flex items-center gap-1 p-1 bg-slate-100 dark:bg-[#0B0F19] rounded-xl">
               <button
                 type="button"
@@ -173,7 +207,7 @@ export function AuthGate({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                লগইন (Login)
+                {bi('লগইন', 'Login')}
               </button>
               <button
                 type="button"
@@ -187,28 +221,38 @@ export function AuthGate({
                     : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                 }`}
               >
-                অ্যাডমিন সাইন আপ
+                {bi('অ্যাডমিন সাইন আপ', 'Admin Sign Up')}
               </button>
             </div>
+
+            <LanguageToggle />
           </div>
 
           <div className="mb-6">
             <h2 className="text-xl font-bold text-slate-900 dark:text-white">
               {mode === 'login'
-                ? 'আপনার অ্যাকাউন্টে লগইন করুন'
-                : 'অ্যাডমিন অ্যাকাউন্ট তৈরি করুন'}
+                ? bi('আপনার অ্যাকাউন্টে লগইন করুন', 'Sign in to your account')
+                : bi('অ্যাডমিন অ্যাকাউন্ট তৈরি করুন', 'Create Admin Account')}
             </h2>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
               {mode === 'login'
-                ? 'অ্যাডমিন অথবা কর্মচারী হিসেবে ইমেইল বা মোবাইল নম্বর দিয়ে প্রবেশ করুন।'
-                : 'প্রথমবার সেটআপের জন্য আপনার মোবাইল নম্বর, ইমেইল ও পাসওয়ার্ড দিয়ে সাইন আপ করুন।'}
+                ? bi(
+                    'অ্যাডমিন অথবা কর্মচারী হিসেবে ইমেইল বা মোবাইল নম্বর দিয়ে প্রবেশ করুন।',
+                    'Sign in as an Admin or Staff member using your email or mobile number.'
+                  )
+                : bi(
+                    'প্রথমবার সেটআপের জন্য আপনার মোবাইল নম্বর, ইমেইল ও পাসওয়ার্ড দিয়ে সাইন আপ করুন।',
+                    'Set up your primary Admin account with mobile number, email, and password.'
+                  )}
             </p>
           </div>
 
           {mode === 'signup' && dbStatus?.connected && !canAdminSignUp && (
             <div className="mb-5 rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/60 p-4 text-sm text-slate-700 dark:text-slate-300">
-              অ্যাডমিন অ্যাকাউন্ট আগেই তৈরি করা আছে। কর্মচারীর অ্যাকাউন্ট তৈরি করতে অ্যাডমিন
-              অ্যাকাউন্টে লগইন করে <strong>কর্মচারী (Staff)</strong> সেকশন ব্যবহার করুন।
+              {bi(
+                'অ্যাডমিন অ্যাকাউন্ট আগেই তৈরি করা আছে। কর্মচারীর অ্যাকাউন্ট তৈরি করতে অ্যাডমিন অ্যাকাউন্টে লগইন করে স্টাফ সেকশন ব্যবহার করুন।',
+                'An Admin account already exists. Sign in as Admin and use the Staff section to create employee credentials.'
+              )}
             </div>
           )}
 
@@ -230,7 +274,7 @@ export function AuthGate({
                     htmlFor="signup-name"
                     className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                   >
-                    আপনার নাম (Full Name)
+                    {bi('আপনার নাম', 'Full Name')}
                   </label>
                   <input
                     id="signup-name"
@@ -238,7 +282,7 @@ export function AuthGate({
                     required
                     value={name}
                     onChange={(e) => setName(e.target.value)}
-                    placeholder="যেমন: হাবিবুর রহমান"
+                    placeholder={bi('যেমন: হাবিবুর রহমান', 'e.g. Habibur Rahman')}
                     disabled={!isDbReady || !canAdminSignUp}
                     className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0F19] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/25 focus:border-[#5B52E5] disabled:bg-slate-50 dark:disabled:bg-slate-900 disabled:text-slate-400 dark:disabled:text-slate-600"
                   />
@@ -250,7 +294,7 @@ export function AuthGate({
                       htmlFor="signup-phone"
                       className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                     >
-                      মোবাইল নম্বর (Mobile)
+                      {bi('মোবাইল নম্বর', 'Mobile Number')}
                     </label>
                     <input
                       id="signup-phone"
@@ -268,7 +312,7 @@ export function AuthGate({
                       htmlFor="signup-email"
                       className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                     >
-                      ইমেইল (Email)
+                      {bi('ইমেইল', 'Email')}
                     </label>
                     <input
                       id="signup-email"
@@ -289,7 +333,7 @@ export function AuthGate({
                   htmlFor="login-identifier"
                   className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
                 >
-                  ইমেইল অথবা মোবাইল নম্বর (Email / Mobile)
+                  {bi('ইমেইল অথবা মোবাইল নম্বর', 'Email or Mobile Number')}
                 </label>
                 <input
                   id="login-identifier"
@@ -297,7 +341,10 @@ export function AuthGate({
                   required
                   value={identifier}
                   onChange={(e) => setIdentifier(e.target.value)}
-                  placeholder="017XXXXXXXX অথবা name@studio.com"
+                  placeholder={bi(
+                    '017XXXXXXXX অথবা name@studio.com',
+                    '017XXXXXXXX or name@studio.com'
+                  )}
                   disabled={!isDbReady}
                   className="w-full h-11 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0F19] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/25 focus:border-[#5B52E5] disabled:bg-slate-50 dark:disabled:bg-slate-900 disabled:text-slate-400 dark:disabled:text-slate-600"
                 />
@@ -309,7 +356,7 @@ export function AuthGate({
                 htmlFor="auth-password"
                 className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5"
               >
-                পাসওয়ার্ড (Password)
+                {bi('পাসওয়ার্ড', 'Password')}
               </label>
               <div className="relative">
                 <input
@@ -319,7 +366,10 @@ export function AuthGate({
                   minLength={6}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড"
+                  placeholder={bi(
+                    'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড',
+                    'Minimum 6 characters'
+                  )}
                   disabled={!isDbReady || (mode === 'signup' && !canAdminSignUp)}
                   className="w-full h-11 pl-3.5 pr-11 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0B0F19] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/25 focus:border-[#5B52E5] disabled:bg-slate-50 dark:disabled:bg-slate-900 disabled:text-slate-400 dark:disabled:text-slate-600"
                 />
@@ -348,7 +398,9 @@ export function AuthGate({
               className="w-full h-11 mt-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-sm font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
             >
               {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-              {mode === 'login' ? 'লগইন করুন (Sign In)' : 'অ্যাডমিন সাইন আপ সম্পন্ন করুন'}
+              {mode === 'login'
+                ? bi('লগইন করুন', 'Sign In')
+                : bi('অ্যাডমিন সাইন আপ সম্পন্ন করুন', 'Complete Admin Sign Up')}
             </button>
           </form>
         </div>

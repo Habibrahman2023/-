@@ -22,8 +22,10 @@ import {
   formatDisplayDate,
   getTodayIsoDate,
 } from '../lib/format.ts';
+import { useLanguage } from '../lib/i18n.tsx';
 import type {
   AuthUser,
+  PaymentStatus,
   StaffSummary,
   WorkEntry,
   WorkSheetSummary,
@@ -47,6 +49,7 @@ interface WorkGridViewProps {
   user: AuthUser;
   staffList: StaffSummary[];
   selectedEmployeeId: string | null;
+  refreshTrigger?: number;
   onSelectEmployeeId: (id: string | null) => void;
   onBackToStaff: () => void;
   onDataChanged: () => void;
@@ -68,7 +71,11 @@ function toGridRow(entry: WorkEntry): GridRow {
   };
 }
 
-function parseRowNumbers(row: GridRow): { qty: number; rate: number; total: number } {
+function parseRowNumbers(row: GridRow): {
+  qty: number;
+  rate: number;
+  total: number;
+} {
   const qty = Math.max(0, Math.floor(Number(row.imageQty) || 0));
   const rate = Math.max(0, Number(row.rate) || 0);
   return { qty, rate, total: Number((qty * rate).toFixed(2)) };
@@ -87,11 +94,13 @@ export function WorkGridView({
   user,
   staffList,
   selectedEmployeeId,
+  refreshTrigger = 0,
   onSelectEmployeeId,
   onBackToStaff,
   onDataChanged,
   onNotify,
 }: WorkGridViewProps) {
+  const { bi } = useLanguage();
   const isAdmin = user.role === 'admin';
   const effectiveEmployeeId = isAdmin
     ? selectedEmployeeId || staffList[0]?.id || user.id
@@ -138,6 +147,9 @@ export function WorkGridView({
     useState<WorkSheetSummary | null>(null);
   const [deletingSheet, setDeletingSheet] = useState(false);
 
+  // Payment status update tracking (admin-only)
+  const [updatingPaymentId, setUpdatingPaymentId] = useState<string | null>(null);
+
   // --- Level 2: Entries Grid state ---
   const [rows, setRows] = useState<GridRow[]>([]);
   const [entriesLoading, setEntriesLoading] = useState(false);
@@ -159,12 +171,15 @@ export function WorkGridView({
       onNotify(
         err instanceof ApiError
           ? err.message
-          : 'কাজের শিটগুলো লোড করতে সমস্যা হয়েছে।'
+          : bi(
+              'কাজের শিটগুলো লোড করতে সমস্যা হয়েছে।',
+              'Failed to load work sheets.'
+            )
       );
     } finally {
       setSheetsLoading(false);
     }
-  }, [token, isAdmin, effectiveEmployeeId, onNotify]);
+  }, [token, isAdmin, effectiveEmployeeId, onNotify, bi]);
 
   // Reset active sheet whenever switching employees
   useEffect(() => {
@@ -179,7 +194,13 @@ export function WorkGridView({
     [sheets, activeSheetId]
   );
 
-  // Load entries when a sheet is opened
+  // Reload sheets on global Data Update without closing the active sheet
+  useEffect(() => {
+    if (refreshTrigger === 0) return;
+    void loadSheets();
+  }, [refreshTrigger, loadSheets]);
+
+  // Load entries when a sheet is opened or global Data Update is triggered
   useEffect(() => {
     if (!activeSheetId) {
       setRows([]);
@@ -200,7 +221,10 @@ export function WorkGridView({
         onNotify(
           err instanceof ApiError
             ? err.message
-            : 'শিটের কাজের তালিকা লোড করা যায়নি।'
+            : bi(
+                'শিটের কাজের তালিকা লোড করা যায়নি।',
+                'Could not load work sheet entries.'
+              )
         );
       } finally {
         if (active) setEntriesLoading(false);
@@ -210,7 +234,7 @@ export function WorkGridView({
     return () => {
       active = false;
     };
-  }, [token, isAdmin, effectiveEmployeeId, activeSheetId, onNotify]);
+  }, [token, isAdmin, effectiveEmployeeId, activeSheetId, refreshTrigger, onNotify, bi]);
 
   useEffect(() => {
     if (focusNextKeyRef.current) {
@@ -274,7 +298,9 @@ export function WorkGridView({
     e.preventDefault();
     const trimmed = newSheetName.trim();
     if (!trimmed) {
-      setSheetModalError('কাজের শিটের একটি নাম লিখুন।');
+      setSheetModalError(
+        bi('কাজের শিটের একটি নাম লিখুন।', 'Please enter a sheet name.')
+      );
       return;
     }
     setSheetModalError(null);
@@ -290,10 +316,17 @@ export function WorkGridView({
       setActiveSheetId(res.sheet.id);
       setEntrySearch('');
       onDataChanged();
-      onNotify(`"${res.sheet.name}" কাজের শিট তৈরি হয়েছে।`);
+      onNotify(
+        bi(
+          `"${res.sheet.name}" কাজের শিট তৈরি হয়েছে।`,
+          `Created work sheet "${res.sheet.name}".`
+        )
+      );
     } catch (err) {
       setSheetModalError(
-        err instanceof ApiError ? err.message : 'কাজের শিট তৈরি করা যায়নি।'
+        err instanceof ApiError
+          ? err.message
+          : bi('কাজের শিট তৈরি করা যায়নি।', 'Could not create work sheet.')
       );
     } finally {
       setCreatingSheet(false);
@@ -305,7 +338,7 @@ export function WorkGridView({
     if (!renameTarget) return;
     const trimmed = renameValue.trim();
     if (!trimmed) {
-      setSheetModalError('শিটের নতুন নাম লিখুন।');
+      setSheetModalError(bi('শিটের নতুন নাম লিখুন।', 'Please enter a new name.'));
       return;
     }
     setSheetModalError(null);
@@ -319,10 +352,14 @@ export function WorkGridView({
       );
       setRenameTarget(null);
       setRenameValue('');
-      onNotify('কাজের শিটের নাম আপডেট করা হয়েছে।');
+      onNotify(
+        bi('কাজের শিটের নাম আপডেট করা হয়েছে।', 'Work sheet renamed successfully.')
+      );
     } catch (err) {
       setSheetModalError(
-        err instanceof ApiError ? err.message : 'শিটের নাম পরিবর্তন করা যায়নি।'
+        err instanceof ApiError
+          ? err.message
+          : bi('শিটের নাম পরিবর্তন করা যায়নি।', 'Could not rename work sheet.')
       );
     } finally {
       setRenamingSheet(false);
@@ -342,13 +379,64 @@ export function WorkGridView({
       }
       setDeleteSheetTarget(null);
       onDataChanged();
-      onNotify(`"${removedName}" শিটটি মুছে ফেলা হয়েছে।`);
+      onNotify(
+        bi(
+          `"${removedName}" শিটটি মুছে ফেলা হয়েছে।`,
+          `Deleted work sheet "${removedName}".`
+        )
+      );
     } catch (err) {
       onNotify(
-        err instanceof ApiError ? err.message : 'শিটটি মুছে ফেলা যায়নি।'
+        err instanceof ApiError
+          ? err.message
+          : bi('শিটটি মুছে ফেলা যায়নি।', 'Could not delete work sheet.')
       );
     } finally {
       setDeletingSheet(false);
+    }
+  }
+
+  async function handlePaymentStatusChange(
+    sheet: WorkSheetSummary,
+    nextStatus: PaymentStatus
+  ) {
+    if (!isAdmin || sheet.paymentStatus === nextStatus) return;
+    setUpdatingPaymentId(sheet.id);
+    try {
+      const res = await api.updateWorkSheetPaymentStatus(
+        token,
+        sheet.id,
+        nextStatus
+      );
+      setSheets((prev) =>
+        prev.map((s) =>
+          s.id === sheet.id
+            ? { ...s, paymentStatus: res.sheet.paymentStatus }
+            : s
+        )
+      );
+      onNotify(
+        res.sheet.paymentStatus === 'paid'
+          ? bi(
+              `"${sheet.name}" পেইড হিসেবে চিহ্নিত হয়েছে।`,
+              `"${sheet.name}" marked as Paid.`
+            )
+          : bi(
+              `"${sheet.name}" আনপেইড হিসেবে চিহ্নিত হয়েছে।`,
+              `"${sheet.name}" marked as Unpaid.`
+            )
+      );
+    } catch (err) {
+      onNotify(
+        err instanceof ApiError
+          ? err.message
+          : bi(
+              'পেমেন্ট স্ট্যাটাস আপডেট করা যায়নি।',
+              'Could not update payment status.'
+            )
+      );
+    } finally {
+      setUpdatingPaymentId(null);
     }
   }
 
@@ -393,7 +481,12 @@ export function WorkGridView({
     const trimmedDesc = row.description.trim();
     const trimmedItem = row.imageItem.trim();
     if (!trimmedDesc) {
-      onNotify('সেভ করার আগে কাজের বিবরণ (কোথায় কাজ) লিখুন।');
+      onNotify(
+        bi(
+          'সেভ করার আগে কাজের বিবরণ (কোথায় কাজ) লিখুন।',
+          'Please enter a work description before saving.'
+        )
+      );
       return false;
     }
 
@@ -457,7 +550,9 @@ export function WorkGridView({
         )
       );
       onNotify(
-        err instanceof ApiError ? err.message : 'সারিটি সেভ করা যায়নি।'
+        err instanceof ApiError
+          ? err.message
+          : bi('সারিটি সেভ করা যায়নি।', 'Could not save row.')
       );
       return false;
     }
@@ -474,7 +569,12 @@ export function WorkGridView({
     }
     setSavingAll(false);
     if (saved > 0) {
-      onNotify(`${saved}টি সারি সফলভাবে সংরক্ষণ করা হয়েছে।`);
+      onNotify(
+        bi(
+          `${saved}টি সারি সফলভাবে সংরক্ষণ করা হয়েছে।`,
+          `Saved ${saved} row${saved > 1 ? 's' : ''} successfully.`
+        )
+      );
     }
   }
 
@@ -494,7 +594,7 @@ export function WorkGridView({
       setConfirmDeleteKey(null);
       onDataChanged();
       void loadSheets();
-      onNotify('সারিটি মুছে ফেলা হয়েছে।');
+      onNotify(bi('সারিটি মুছে ফেলা হয়েছে।', 'Row deleted.'));
     } catch (err) {
       setRows((prev) =>
         prev.map((r) =>
@@ -502,7 +602,9 @@ export function WorkGridView({
         )
       );
       onNotify(
-        err instanceof ApiError ? err.message : 'সারিটি মুছে ফেলা যায়নি।'
+        err instanceof ApiError
+          ? err.message
+          : bi('সারিটি মুছে ফেলা যায়নি।', 'Could not delete row.')
       );
     }
   }
@@ -567,23 +669,28 @@ export function WorkGridView({
                   className="inline-flex items-center gap-1.5 text-xs font-medium text-[#5B52E5] dark:text-[#60A5FA] hover:underline mb-1 cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  কর্মচারী তালিকায় ফিরে যান
+                  {bi('কর্মচারী তালিকায় ফিরে যান', 'Back to Staff List')}
                 </button>
               )}
               <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
                 {isAdmin
-                  ? `${activeEmployee.name} — কাজের শিটসমূহ`
-                  : 'আমার কাজের শিটসমূহ (Work Sheets)'}
+                  ? bi(
+                      `${activeEmployee.name} — কাজের শিটসমূহ`,
+                      `${activeEmployee.name} — Work Sheets`
+                    )
+                  : bi('আমার কাজের শিটসমূহ', 'My Work Sheets')}
               </h1>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 <span>{activeEmployee.phone}</span>
                 <span className="mx-1.5" aria-hidden="true">·</span>
                 <span>{activeEmployee.email}</span>
                 <span className="mx-1.5" aria-hidden="true">·</span>
-                <span>মোট শিট: {formatCount(sheets.length)}</span>
+                <span>
+                  {bi('মোট শিট:', 'Total Sheets:')} {formatCount(sheets.length)}
+                </span>
                 <span className="mx-1.5" aria-hidden="true">·</span>
                 <span>
-                  সর্বমোট:{' '}
+                  {bi('সর্বমোট:', 'Grand Total:')}{' '}
                   <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
                     {formatBdt(allSheetsTotals.amount)}
                   </strong>
@@ -594,7 +701,7 @@ export function WorkGridView({
             <div className="flex flex-wrap items-center gap-2.5">
               {isAdmin && staffList.length > 0 && (
                 <select
-                  aria-label="কর্মচারী নির্বাচন করুন"
+                  aria-label={bi('কর্মচারী নির্বাচন করুন', 'Select employee')}
                   value={effectiveEmployeeId}
                   onChange={(e) => onSelectEmployeeId(e.target.value)}
                   className="h-10 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] text-sm text-slate-800 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
@@ -618,7 +725,7 @@ export function WorkGridView({
                 className="inline-flex items-center gap-2 h-10 px-4 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <FolderPlus className="w-4 h-4" />
-                নতুন কাজের শিট তৈরি করুন
+                {bi('নতুন কাজের শিট তৈরি করুন', 'Create Work Sheet')}
               </button>
             </div>
           </div>
@@ -631,13 +738,19 @@ export function WorkGridView({
                 type="text"
                 value={sheetSearch}
                 onChange={(e) => setSheetSearch(e.target.value)}
-                placeholder="শিটের নাম দিয়ে খুঁজুন..."
+                placeholder={bi(
+                  'শিটের নাম দিয়ে খুঁজুন...',
+                  'Search sheets by name...'
+                )}
                 className="w-full h-10 pl-10 pr-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
               />
             </div>
 
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              যেকোনো শিটে ক্লিক করে তার ভেতরে কাজের এন্ট্রি দিন বা হিসাব দেখুন
+              {bi(
+                'যেকোনো শিটে ক্লিক করে তার ভেতরে কাজের এন্ট্রি দিন বা হিসাব দেখুন',
+                'Click any work sheet to open its grid and enter or review work rows'
+              )}
             </p>
           </div>
 
@@ -648,21 +761,23 @@ export function WorkGridView({
                 <thead>
                   <tr className="bg-[#F8FAFC] dark:bg-[#0F172A] border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
                     <th className="py-3 px-4 w-14 text-center border-r border-slate-200/80 dark:border-slate-800">
-                      ক্রমিক
+                      {bi('ক্রমিক', 'SL')}
                     </th>
                     <th className="py-3 px-4 min-w-[240px] border-r border-slate-200/80 dark:border-slate-800">
-                      কাজের শিটের নাম (Work Sheet)
+                      {bi('কাজের শিটের নাম', 'Work Sheet Name')}
                     </th>
                     <th className="py-3 px-4 border-r border-slate-200/80 dark:border-slate-800 whitespace-nowrap">
-                      সর্বশেষ আপডেট
+                      {bi('সর্বশেষ আপডেট', 'Last Updated')}
                     </th>
                     <th className="py-3 px-4 text-right border-r border-slate-200/80 dark:border-slate-800 whitespace-nowrap">
-                      মোট ইমেজ
+                      {bi('মোট ইমেজ', 'Total Images')}
                     </th>
                     <th className="py-3 px-4 text-right border-r border-slate-200/80 dark:border-slate-800 whitespace-nowrap">
-                      শিটের মোট টাকা (Total ৳)
+                      {bi('শিটের মোট টাকা (৳)', 'Sheet Total (৳)')}
                     </th>
-                    <th className="py-3 px-4 text-right">অ্যাকশন</th>
+                    <th className="py-3 px-4 text-right">
+                      {bi('অ্যাকশন', 'Actions')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 text-sm">
@@ -679,12 +794,20 @@ export function WorkGridView({
                       <td colSpan={6} className="py-14 px-6 text-center">
                         <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
                           {sheetSearch
-                            ? 'এই নামে কোনো কাজের শিট পাওয়া যায়নি।'
-                            : 'এখনও কোনো কাজের শিট তৈরি করা হয়নি।'}
+                            ? bi(
+                                'এই নামে কোনো কাজের শিট পাওয়া যায়নি।',
+                                'No work sheets matched your search.'
+                              )
+                            : bi(
+                                'এখনও কোনো কাজের শিট তৈরি করা হয়নি।',
+                                'No work sheets created yet.'
+                              )}
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md mx-auto">
-                          মাস, ক্লায়েন্ট বা প্রজেক্ট অনুযায়ী আলাদা কাজের শিট তৈরি করে
-                          তার ভেতরে কাজের তালিকা এন্ট্রি দিন।
+                          {bi(
+                            'মাস, ক্লায়েন্ট বা প্রজেক্ট অনুযায়ী আলাদা কাজের শিট তৈরি করে তার ভেতরে কাজের তালিকা এন্ট্রি দিন।',
+                            'Create separate work sheets by month, client, or project to organize your entries.'
+                          )}
                         </p>
                         {!sheetSearch && (
                           <button
@@ -697,7 +820,10 @@ export function WorkGridView({
                             className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-xs font-medium transition-colors cursor-pointer"
                           >
                             <FolderPlus className="w-4 h-4" />
-                            প্রথম কাজের শিট তৈরি করুন
+                            {bi(
+                              'প্রথম কাজের শিট তৈরি করুন',
+                              'Create First Work Sheet'
+                            )}
                           </button>
                         )}
                       </td>
@@ -728,7 +854,8 @@ export function WorkGridView({
                                 {sheet.name}
                               </p>
                               <p className="text-xs text-slate-500 dark:text-slate-400">
-                                {formatCount(sheet.entryCount)} সারি · তৈরি:{' '}
+                                {formatCount(sheet.entryCount)}{' '}
+                                {bi('সারি', 'rows')} · {bi('তৈরি:', 'Created:')}{' '}
                                 {formatDisplayDate(sheet.createdAt)}
                               </p>
                             </div>
@@ -744,7 +871,64 @@ export function WorkGridView({
                           {formatBdt(sheet.totalAmount)}
                         </td>
                         <td className="py-3.5 px-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center justify-end gap-1.5">
+                          <div className="inline-flex items-center justify-end gap-2">
+                            {isAdmin ? (
+                              <select
+                                aria-label={bi(
+                                  'পেমেন্ট স্ট্যাটাস নির্বাচন করুন',
+                                  'Select payment status'
+                                )}
+                                value={sheet.paymentStatus}
+                                disabled={updatingPaymentId === sheet.id}
+                                onChange={(e) =>
+                                  handlePaymentStatusChange(
+                                    sheet,
+                                    e.target.value === 'paid' ? 'paid' : 'unpaid'
+                                  )
+                                }
+                                className={`h-8 px-2.5 pr-7 rounded-lg border text-xs font-semibold transition-colors cursor-pointer focus:outline-none focus:ring-2 disabled:opacity-60 ${
+                                  sheet.paymentStatus === 'paid'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700/70 text-emerald-700 dark:text-emerald-300 focus:ring-emerald-500/20'
+                                    : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700/70 text-amber-800 dark:text-amber-300 focus:ring-amber-500/20'
+                                }`}
+                              >
+                                <option
+                                  value="unpaid"
+                                  className="bg-white dark:bg-[#131B2E] text-slate-900 dark:text-slate-100"
+                                >
+                                  {bi('আনপেইড', 'Unpaid')}
+                                </option>
+                                <option
+                                  value="paid"
+                                  className="bg-white dark:bg-[#131B2E] text-slate-900 dark:text-slate-100"
+                                >
+                                  {bi('পেইড', 'Paid')}
+                                </option>
+                              </select>
+                            ) : (
+                              <span
+                                title={bi(
+                                  'শুধুমাত্র অ্যাডমিন স্ট্যাটাস পরিবর্তন করতে পারবেন',
+                                  'Only admin can change payment status'
+                                )}
+                                className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-semibold select-none ${
+                                  sheet.paymentStatus === 'paid'
+                                    ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
+                                    : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300'
+                                }`}
+                              >
+                                <span
+                                  className={`w-1.5 h-1.5 rounded-full ${
+                                    sheet.paymentStatus === 'paid'
+                                      ? 'bg-emerald-500'
+                                      : 'bg-amber-500'
+                                  }`}
+                                />
+                                {sheet.paymentStatus === 'paid'
+                                  ? bi('পেইড', 'Paid')
+                                  : bi('আনপেইড', 'Unpaid')}
+                              </span>
+                            )}
                             <button
                               type="button"
                               onClick={() => {
@@ -754,7 +938,7 @@ export function WorkGridView({
                               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EEF2FF] dark:bg-[#1E293B] text-[#4338CA] dark:text-[#60A5FA] hover:bg-[#E0E7FF] dark:hover:bg-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               <Table2 className="w-3.5 h-3.5" />
-                              শিট খুলুন
+                              {bi('শিট খুলুন', 'Open Sheet')}
                             </button>
                             <button
                               type="button"
@@ -763,8 +947,8 @@ export function WorkGridView({
                                 setRenameValue(sheet.name);
                                 setSheetModalError(null);
                               }}
-                              title="শিটের নাম পরিবর্তন"
-                              aria-label="শিটের নাম পরিবর্তন"
+                              title={bi('শিটের নাম পরিবর্তন', 'Rename Sheet')}
+                              aria-label={bi('শিটের নাম পরিবর্তন', 'Rename sheet')}
                               className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                             >
                               <Pencil className="w-4 h-4" />
@@ -772,8 +956,8 @@ export function WorkGridView({
                             <button
                               type="button"
                               onClick={() => setDeleteSheetTarget(sheet)}
-                              title="শিট মুছুন"
-                              aria-label="শিট মুছুন"
+                              title={bi('শিট মুছুন', 'Delete Sheet')}
+                              aria-label={bi('শিট মুছুন', 'Delete sheet')}
                               className="p-1.5 rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -791,7 +975,7 @@ export function WorkGridView({
                         colSpan={3}
                         className="py-3 px-4 border-r border-slate-200/80 dark:border-slate-800 text-right"
                       >
-                        সব শিটের সর্বমোট (Combined Total)
+                        {bi('সব শিটের সর্বমোট', 'Combined Total')}
                       </td>
                       <td className="py-3 px-4 border-r border-slate-200/80 dark:border-slate-800 text-right font-mono tabular-nums">
                         {formatCount(allSheetsTotals.images)}
@@ -800,7 +984,7 @@ export function WorkGridView({
                         {formatBdt(allSheetsTotals.amount)}
                       </td>
                       <td className="py-3 px-4 text-right text-xs text-slate-500 dark:text-slate-400">
-                        {filteredSheets.length} শিট
+                        {filteredSheets.length} {bi('শিট', 'sheets')}
                       </td>
                     </tr>
                   </tfoot>
@@ -824,9 +1008,14 @@ export function WorkGridView({
                       onClick={onBackToStaff}
                       className="text-slate-500 dark:text-slate-400 hover:text-[#5B52E5] dark:hover:text-[#60A5FA] transition-colors cursor-pointer"
                     >
-                      কর্মচারী তালিকা
+                      {bi('কর্মচারী তালিকা', 'Staff List')}
                     </button>
-                    <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">/</span>
+                    <span
+                      className="text-slate-300 dark:text-slate-600"
+                      aria-hidden="true"
+                    >
+                      /
+                    </span>
                   </>
                 )}
                 <button
@@ -835,28 +1024,87 @@ export function WorkGridView({
                   className="inline-flex items-center gap-1.5 text-[#5B52E5] dark:text-[#60A5FA] hover:underline cursor-pointer"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
-                  সব কাজের শিটে ফিরুন
+                  {bi('সব কাজের শিটে ফিরুন', 'Back to All Sheets')}
                 </button>
               </div>
 
-              <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center gap-2.5">
                 <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white">
-                  {activeSheet?.name || 'কাজের শিট'}
+                  {activeSheet?.name || bi('কাজের শিট', 'Work Sheet')}
                 </h1>
                 {activeSheet && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setRenameTarget(activeSheet);
-                      setRenameValue(activeSheet.name);
-                      setSheetModalError(null);
-                    }}
-                    title="শিটের নাম পরিবর্তন করুন"
-                    aria-label="শিটের নাম পরিবর্তন করুন"
-                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-                  >
-                    <Pencil className="w-4 h-4" />
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRenameTarget(activeSheet);
+                        setRenameValue(activeSheet.name);
+                        setSheetModalError(null);
+                      }}
+                      title={bi('শিটের নাম পরিবর্তন করুন', 'Rename Sheet')}
+                      aria-label={bi('শিটের নাম পরিবর্তন করুন', 'Rename sheet')}
+                      className="p-1.5 rounded-lg text-slate-400 hover:text-slate-800 dark:hover:text-white hover:bg-slate-200/60 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                    >
+                      <Pencil className="w-4 h-4" />
+                    </button>
+                    {isAdmin ? (
+                      <select
+                        aria-label={bi(
+                          'পেমেন্ট স্ট্যাটাস নির্বাচন করুন',
+                          'Select payment status'
+                        )}
+                        value={activeSheet.paymentStatus}
+                        disabled={updatingPaymentId === activeSheet.id}
+                        onChange={(e) =>
+                          handlePaymentStatusChange(
+                            activeSheet,
+                            e.target.value === 'paid' ? 'paid' : 'unpaid'
+                          )
+                        }
+                        className={`h-8 px-2.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer focus:outline-none focus:ring-2 disabled:opacity-60 ${
+                          activeSheet.paymentStatus === 'paid'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-300 dark:border-emerald-700/70 text-emerald-700 dark:text-emerald-300 focus:ring-emerald-500/20'
+                            : 'bg-amber-50 dark:bg-amber-950/50 border-amber-300 dark:border-amber-700/70 text-amber-800 dark:text-amber-300 focus:ring-amber-500/20'
+                        }`}
+                      >
+                        <option
+                          value="unpaid"
+                          className="bg-white dark:bg-[#131B2E] text-slate-900 dark:text-slate-100"
+                        >
+                          {bi('আনপেইড', 'Unpaid')}
+                        </option>
+                        <option
+                          value="paid"
+                          className="bg-white dark:bg-[#131B2E] text-slate-900 dark:text-slate-100"
+                        >
+                          {bi('পেইড', 'Paid')}
+                        </option>
+                      </select>
+                    ) : (
+                      <span
+                        title={bi(
+                          'শুধুমাত্র অ্যাডমিন স্ট্যাটাস পরিবর্তন করতে পারবেন',
+                          'Only admin can change payment status'
+                        )}
+                        className={`inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border text-xs font-semibold select-none ${
+                          activeSheet.paymentStatus === 'paid'
+                            ? 'bg-emerald-50 dark:bg-emerald-950/50 border-emerald-200 dark:border-emerald-800/70 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/70 text-amber-800 dark:text-amber-300'
+                        }`}
+                      >
+                        <span
+                          className={`w-1.5 h-1.5 rounded-full ${
+                            activeSheet.paymentStatus === 'paid'
+                              ? 'bg-emerald-500'
+                              : 'bg-amber-500'
+                          }`}
+                        />
+                        {activeSheet.paymentStatus === 'paid'
+                          ? bi('পেইড', 'Paid')
+                          : bi('আনপেইড', 'Unpaid')}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
 
@@ -866,7 +1114,7 @@ export function WorkGridView({
                 <span>{activeEmployee.phone}</span>
                 <span className="mx-1.5" aria-hidden="true">·</span>
                 <span>
-                  এই শিটের মোট:{' '}
+                  {bi('এই শিটের মোট:', 'Sheet Total:')}{' '}
                   <strong className="font-mono tabular-nums text-slate-900 dark:text-white">
                     {formatBdt(sheetTotals.amount)}
                   </strong>
@@ -878,7 +1126,7 @@ export function WorkGridView({
             <div className="flex flex-wrap items-center gap-2.5">
               {sheets.length > 1 && (
                 <select
-                  aria-label="কাজের শিট পরিবর্তন করুন"
+                  aria-label={bi('কাজের শিট পরিবর্তন করুন', 'Switch work sheet')}
                   value={activeSheetId}
                   onChange={(e) => {
                     setActiveSheetId(e.target.value);
@@ -906,7 +1154,7 @@ export function WorkGridView({
                   ) : (
                     <Save className="w-4 h-4" />
                   )}
-                  সব সেভ করুন ({dirtyCount})
+                  {bi(`সব সেভ করুন (${dirtyCount})`, `Save All (${dirtyCount})`)}
                 </button>
               )}
 
@@ -926,7 +1174,7 @@ export function WorkGridView({
                 className="inline-flex items-center gap-1.5 h-10 px-4 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                নতুন সারি
+                {bi('নতুন সারি', 'New Row')}
               </button>
             </div>
           </div>
@@ -939,13 +1187,19 @@ export function WorkGridView({
                 type="text"
                 value={entrySearch}
                 onChange={(e) => setEntrySearch(e.target.value)}
-                placeholder="কাজের বিবরণ, ইমেজ আইটেম বা তারিখ খুঁজুন (Search Record)..."
+                placeholder={bi(
+                  'কাজের বিবরণ, ইমেজ আইটেম বা তারিখ খুঁজুন...',
+                  'Search description, image item, or date...'
+                )}
                 className="w-full h-10 pl-10 pr-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
               />
             </div>
 
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              সেলের ভেতরে লিখে <strong>Enter</strong> চাপুন অথবা ডানপাশের <strong>সেভ</strong> বাটনে ক্লিক করুন
+              {bi(
+                'সেলের ভেতরে লিখে Enter চাপুন অথবা ডানপাশের সেভ বাটনে ক্লিক করুন',
+                'Type inside cells and press Enter or click Save on the right'
+              )}
             </p>
           </div>
 
@@ -956,27 +1210,29 @@ export function WorkGridView({
                 <thead>
                   <tr className="bg-[#F8FAFC] dark:bg-[#0F172A] border-b border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300">
                     <th className="py-2.5 px-3 w-14 text-center border-r border-slate-200 dark:border-slate-700">
-                      ক্রমিক
+                      {bi('ক্রমিক', 'SL')}
                     </th>
                     <th className="py-2.5 px-3 w-44 border-r border-slate-200 dark:border-slate-700">
-                      তারিখ (Date)
+                      {bi('তারিখ', 'Date')}
                     </th>
                     <th className="py-2.5 px-3 min-w-[260px] border-r border-slate-200 dark:border-slate-700">
-                      কোথায় কাজ / কাজের বিবরণ (Description)
+                      {bi('কোথায় কাজ / কাজের বিবরণ', 'Work Description')}
                     </th>
                     <th className="py-2.5 px-3 min-w-[180px] border-r border-slate-200 dark:border-slate-700">
-                      ইমেজ আইটেম (Image Item)
+                      {bi('ইমেজ আইটেম', 'Image Item')}
                     </th>
                     <th className="py-2.5 px-3 w-32 text-right border-r border-slate-200 dark:border-slate-700">
-                      ইমেজ সংখ্যা (Qty)
+                      {bi('ইমেজ সংখ্যা', 'Image Qty')}
                     </th>
                     <th className="py-2.5 px-3 w-32 text-right border-r border-slate-200 dark:border-slate-700">
-                      কত করে (Rate ৳)
+                      {bi('কত করে (৳)', 'Rate (৳)')}
                     </th>
                     <th className="py-2.5 px-3 w-36 text-right border-r border-slate-200 dark:border-slate-700">
-                      টোটাল (Total ৳)
+                      {bi('টোটাল (৳)', 'Total (৳)')}
                     </th>
-                    <th className="py-2.5 px-3 w-32 text-center">অ্যাকশন</th>
+                    <th className="py-2.5 px-3 w-32 text-center">
+                      {bi('অ্যাকশন', 'Actions')}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 dark:divide-slate-700/80 text-sm">
@@ -993,8 +1249,14 @@ export function WorkGridView({
                       <td colSpan={8} className="py-12 px-6 text-center">
                         <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                           {entrySearch
-                            ? 'এই সার্চে কোনো কাজের রেকর্ড পাওয়া যায়নি।'
-                            : 'এই শিটে এখনও কোনো কাজের সারি যোগ করা হয়নি।'}
+                            ? bi(
+                                'এই সার্চে কোনো কাজের রেকর্ড পাওয়া যায়নি।',
+                                'No work records matched your search.'
+                              )
+                            : bi(
+                                'এই শিটে এখনও কোনো কাজের সারি যোগ করা হয়নি।',
+                                'No work rows added to this sheet yet.'
+                              )}
                         </p>
                         {!entrySearch && (
                           <button
@@ -1003,7 +1265,10 @@ export function WorkGridView({
                             className="mt-3 inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-[#5B52E5] text-white text-xs font-medium hover:bg-[#4B42D1] transition-colors cursor-pointer"
                           >
                             <Plus className="w-3.5 h-3.5" />
-                            প্রথম কাজের সারি যোগ করুন
+                            {bi(
+                              'প্রথম কাজের সারি যোগ করুন',
+                              'Add First Work Row'
+                            )}
                           </button>
                         )}
                       </td>
@@ -1011,7 +1276,8 @@ export function WorkGridView({
                   ) : (
                     filteredRows.map((row, index) => {
                       const { total } = parseRowNumbers(row);
-                      const isConfirmingDelete = confirmDeleteKey === row.localKey;
+                      const isConfirmingDelete =
+                        confirmDeleteKey === row.localKey;
 
                       return (
                         <tr
@@ -1065,7 +1331,10 @@ export function WorkGridView({
                                   void saveRow(row);
                                 }
                               }}
-                              placeholder="যেমন: ব্রাইডাল ফটো এডিটিং — ক্লায়েন্ট এ"
+                              placeholder={bi(
+                                'যেমন: ব্রাইডাল ফটো এডিটিং — ক্লায়েন্ট এ',
+                                'e.g. Bridal Photo Editing — Client A'
+                              )}
                               className="w-full h-full px-3 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:bg-white dark:focus:bg-[#0F172A] focus:ring-2 focus:ring-inset focus:ring-[#5B52E5]"
                             />
                           </td>
@@ -1087,7 +1356,10 @@ export function WorkGridView({
                                   void saveRow(row);
                                 }
                               }}
-                              placeholder="যেমন: পোর্ট্রেট / ক্লিপ-পাথ"
+                              placeholder={bi(
+                                'যেমন: পোর্ট্রেট / ক্লিপ-পাথ',
+                                'e.g. Portrait / Clipping Path'
+                              )}
                               className="w-full h-full px-3 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:bg-white dark:focus:bg-[#0F172A] focus:ring-2 focus:ring-inset focus:ring-[#5B52E5]"
                             />
                           </td>
@@ -1149,14 +1421,14 @@ export function WorkGridView({
                                   disabled={row.saving}
                                   className="px-2 py-1 rounded bg-red-600 text-white text-[11px] font-medium hover:bg-red-700 cursor-pointer"
                                 >
-                                  মুছুন
+                                  {bi('মুছুন', 'Delete')}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => setConfirmDeleteKey(null)}
                                   className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-[11px] text-slate-600 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-700 cursor-pointer"
                                 >
-                                  না
+                                  {bi('না', 'No')}
                                 </button>
                               </div>
                             ) : (
@@ -1170,24 +1442,26 @@ export function WorkGridView({
                                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-xs font-medium transition-colors cursor-pointer"
                                   >
                                     <Save className="w-3 h-3" />
-                                    সেভ
+                                    {bi('সেভ', 'Save')}
                                   </button>
                                 ) : row.savedFlash ? (
                                   <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 px-1.5">
                                     <Check className="w-3.5 h-3.5" />
-                                    সেভড
+                                    {bi('সেভড', 'Saved')}
                                   </span>
                                 ) : (
                                   <span className="text-[11px] text-slate-400 dark:text-slate-500 px-1">
-                                    সেভড
+                                    {bi('সেভড', 'Saved')}
                                   </span>
                                 )}
 
                                 <button
                                   type="button"
-                                  onClick={() => setConfirmDeleteKey(row.localKey)}
-                                  title="সারি মুছুন"
-                                  aria-label="সারি মুছুন"
+                                  onClick={() =>
+                                    setConfirmDeleteKey(row.localKey)
+                                  }
+                                  title={bi('সারি মুছুন', 'Delete Row')}
+                                  aria-label={bi('সারি মুছুন', 'Delete row')}
                                   className="p-1.5 rounded-md bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
@@ -1208,7 +1482,7 @@ export function WorkGridView({
                         colSpan={4}
                         className="py-3 px-4 border-r border-slate-200 dark:border-slate-700 text-right"
                       >
-                        শিটের মোট (Sheet Total)
+                        {bi('শিটের মোট', 'Sheet Total')}
                       </td>
                       <td className="py-3 px-3 border-r border-slate-200 dark:border-slate-700 text-right font-mono tabular-nums">
                         {formatCount(sheetTotals.images)}
@@ -1220,7 +1494,7 @@ export function WorkGridView({
                         {formatBdt(sheetTotals.amount)}
                       </td>
                       <td className="py-3 px-3 text-center text-xs text-slate-500 dark:text-slate-400">
-                        {filteredRows.length} সারি
+                        {filteredRows.length} {bi('সারি', 'rows')}
                       </td>
                     </tr>
                   </tfoot>
@@ -1236,7 +1510,7 @@ export function WorkGridView({
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold text-[#5B52E5] dark:text-[#60A5FA] hover:bg-indigo-50 dark:hover:bg-slate-800 transition-colors cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
-                নতুন সারি যোগ করুন (+ Add Row)
+                {bi('নতুন সারি যোগ করুন', 'Add New Row')}
               </button>
             </div>
           </div>
@@ -1260,10 +1534,13 @@ export function WorkGridView({
                   id="create-sheet-title"
                   className="text-base font-bold text-slate-900 dark:text-white"
                 >
-                  নতুন কাজের শিট তৈরি করুন
+                  {bi('নতুন কাজের শিট তৈরি করুন', 'Create New Work Sheet')}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  মাস, প্রজেক্ট বা ক্লায়েন্টের নামে নতুন শিট বানিয়ে তার ভেতরে কাজের এন্ট্রি দিন।
+                  {bi(
+                    'মাস, প্রজেক্ট বা ক্লায়েন্টের নামে নতুন শিট বানিয়ে তার ভেতরে কাজের এন্ট্রি দিন।',
+                    'Name a new sheet by month, project, or client and log entries inside it.'
+                  )}
                 </p>
               </div>
               <button
@@ -1285,7 +1562,7 @@ export function WorkGridView({
             <form onSubmit={handleCreateSheet} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  কাজের শিটের নাম (Sheet Name)
+                  {bi('কাজের শিটের নাম', 'Work Sheet Name')}
                 </label>
                 <input
                   type="text"
@@ -1294,7 +1571,10 @@ export function WorkGridView({
                   maxLength={120}
                   value={newSheetName}
                   onChange={(e) => setNewSheetName(e.target.value)}
-                  placeholder="যেমন: নভেম্বর ২০২৬ অথবা ব্রাইডাল প্রজেক্ট-০১"
+                  placeholder={bi(
+                    'যেমন: নভেম্বর ২০২৬ অথবা ব্রাইডাল প্রজেক্ট-০১',
+                    'e.g. November 2026 or Bridal Project-01'
+                  )}
                   className="w-full h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
                 />
               </div>
@@ -1305,15 +1585,17 @@ export function WorkGridView({
                   onClick={() => setShowCreateModal(false)}
                   className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  বাতিল
+                  {bi('বাতিল', 'Cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={creatingSheet}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
                 >
-                  {creatingSheet && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  তৈরি করুন ও খুলুন
+                  {creatingSheet && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  {bi('তৈরি করুন ও খুলুন', 'Create & Open')}
                 </button>
               </div>
             </form>
@@ -1333,7 +1615,7 @@ export function WorkGridView({
           <div className="w-full max-w-md rounded-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-xl p-6 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                কাজের শিটের নাম পরিবর্তন
+                {bi('কাজের শিটের নাম পরিবর্তন', 'Rename Work Sheet')}
               </h2>
               <button
                 type="button"
@@ -1353,7 +1635,7 @@ export function WorkGridView({
             <form onSubmit={handleRenameSheet} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  নতুন নাম
+                  {bi('নতুন নাম', 'New Name')}
                 </label>
                 <input
                   type="text"
@@ -1372,15 +1654,17 @@ export function WorkGridView({
                   onClick={() => setRenameTarget(null)}
                   className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  বাতিল
+                  {bi('বাতিল', 'Cancel')}
                 </button>
                 <button
                   type="submit"
                   disabled={renamingSheet}
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
                 >
-                  {renamingSheet && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  নাম সংরক্ষণ করুন
+                  {renamingSheet && (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  )}
+                  {bi('নাম সংরক্ষণ করুন', 'Save Name')}
                 </button>
               </div>
             </form>
@@ -1399,13 +1683,13 @@ export function WorkGridView({
         >
           <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-xl p-6 space-y-4">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              কাজের শিটটি মুছে ফেলতে চান?
+              {bi('কাজের শিটটি মুছে ফেলতে চান?', 'Delete Work Sheet?')}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              <strong>{deleteSheetTarget.name}</strong> শিটটি মুছে ফেললে এর ভেতরে
-              থাকা সব কাজের সারি ({formatCount(deleteSheetTarget.entryCount)}টি, মোট{' '}
-              <span className="font-mono">{formatBdt(deleteSheetTarget.totalAmount)}</span>)
-              স্থায়ীভাবে মুছে যাবে।
+              {bi(
+                `${deleteSheetTarget.name} শিটটি মুছে ফেললে এর ভেতরে থাকা সব কাজের সারি (${formatCount(deleteSheetTarget.entryCount)}টি, মোট ${formatBdt(deleteSheetTarget.totalAmount)}) স্থায়ীভাবে মুছে যাবে।`,
+                `Deleting "${deleteSheetTarget.name}" will permanently remove all ${formatCount(deleteSheetTarget.entryCount)} rows (total ${formatBdt(deleteSheetTarget.totalAmount)}).`
+              )}
             </p>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
@@ -1413,7 +1697,7 @@ export function WorkGridView({
                 onClick={() => setDeleteSheetTarget(null)}
                 className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                বাতিল
+                {bi('বাতিল', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -1421,8 +1705,10 @@ export function WorkGridView({
                 onClick={handleDeleteSheet}
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
               >
-                {deletingSheet && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                মুছে ফেলুন
+                {deletingSheet && (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                )}
+                {bi('মুছে ফেলুন', 'Delete')}
               </button>
             </div>
           </div>

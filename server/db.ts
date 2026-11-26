@@ -5,6 +5,7 @@ import type {
   DailySeriesPoint,
   DashboardData,
   DbStatus,
+  PaymentStatus,
   StaffSummary,
   UserRole,
   WorkEntry,
@@ -88,9 +89,13 @@ export async function ensureSchema(): Promise<void> {
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       employee_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
       name TEXT NOT NULL,
+      payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('paid', 'unpaid')),
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+
+    ALTER TABLE work_sheets
+      ADD COLUMN IF NOT EXISTS payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('paid', 'unpaid'));
 
     CREATE INDEX IF NOT EXISTS idx_work_sheets_employee
       ON work_sheets (employee_id, created_at DESC);
@@ -682,6 +687,7 @@ export async function listWorkSheets(employeeId: string): Promise<WorkSheetSumma
         s.id,
         s.employee_id,
         s.name,
+        s.payment_status,
         s.created_at,
         s.updated_at,
         COALESCE(SUM(w.total), 0)::float8 AS total_amount,
@@ -700,6 +706,7 @@ export async function listWorkSheets(employeeId: string): Promise<WorkSheetSumma
       id: String(r.id),
       employeeId: String(r.employee_id),
       name: String(r.name),
+      paymentStatus: r.payment_status === 'paid' ? 'paid' : 'unpaid',
       totalAmount: Number(r.total_amount ?? 0),
       totalImages: Number(r.total_images ?? 0),
       entryCount: Number(r.entry_count ?? 0),
@@ -719,7 +726,7 @@ export async function listWorkSheets(employeeId: string): Promise<WorkSheetSumma
     const sb = getSupabase();
     const { data: sheets, error: sErr } = await sb
       .from('work_sheets')
-      .select('id, employee_id, name, created_at, updated_at')
+      .select('id, employee_id, name, payment_status, created_at, updated_at')
       .eq('employee_id', employeeId)
       .order('created_at', { ascending: false });
     if (sErr) throw new Error(sErr.message);
@@ -765,6 +772,7 @@ export async function listWorkSheets(employeeId: string): Promise<WorkSheetSumma
         id: sid,
         employeeId: String(s.employee_id),
         name: String(s.name),
+        paymentStatus: s.payment_status === 'paid' ? ('paid' as const) : ('unpaid' as const),
         createdAt: String(s.created_at),
         updatedAt: String(s.updated_at),
         ...stats,
@@ -819,9 +827,9 @@ export async function createWorkSheet(input: {
   if (mode === 'postgres') {
     await ensureSchema();
     const res = await getPool().query(
-      `INSERT INTO work_sheets (employee_id, name)
-       VALUES ($1, $2)
-       RETURNING id, employee_id, name, created_at, updated_at`,
+      `INSERT INTO work_sheets (employee_id, name, payment_status)
+       VALUES ($1, $2, 'unpaid')
+       RETURNING id, employee_id, name, payment_status, created_at, updated_at`,
       [input.employeeId, input.name]
     );
     const r = res.rows[0];
@@ -829,6 +837,7 @@ export async function createWorkSheet(input: {
       id: String(r.id),
       employeeId: String(r.employee_id),
       name: String(r.name),
+      paymentStatus: r.payment_status === 'paid' ? 'paid' : 'unpaid',
       totalAmount: 0,
       totalImages: 0,
       entryCount: 0,
@@ -846,14 +855,16 @@ export async function createWorkSheet(input: {
       .insert({
         employee_id: input.employeeId,
         name: input.name,
+        payment_status: 'unpaid',
       })
-      .select('id, employee_id, name, created_at, updated_at')
+      .select('id, employee_id, name, payment_status, created_at, updated_at')
       .single();
     if (error) throw new Error(error.message);
     return {
       id: String(data.id),
       employeeId: String(data.employee_id),
       name: String(data.name),
+      paymentStatus: data.payment_status === 'paid' ? 'paid' : 'unpaid',
       totalAmount: 0,
       totalImages: 0,
       entryCount: 0,
@@ -904,6 +915,48 @@ export async function renameWorkSheet(input: {
     if (error) throw new Error(error.message);
     if (!data) return null;
     return { id: String(data.id), name: String(data.name) };
+  }
+
+  throw new Error('Supabase database is not configured.');
+}
+
+export async function updateWorkSheetPaymentStatus(input: {
+  id: string;
+  paymentStatus: PaymentStatus;
+}): Promise<{ id: string; paymentStatus: PaymentStatus } | null> {
+  const mode = getConnectionMode();
+  if (mode === 'postgres') {
+    await ensureSchema();
+    const res = await getPool().query(
+      `UPDATE work_sheets
+       SET payment_status = $1, updated_at = NOW()
+       WHERE id = $2
+       RETURNING id, payment_status`,
+      [input.paymentStatus, input.id]
+    );
+    if (!res.rows[0]) return null;
+    return {
+      id: String(res.rows[0].id),
+      paymentStatus: res.rows[0].payment_status === 'paid' ? 'paid' : 'unpaid',
+    };
+  }
+
+  if (mode === 'supabase-rest') {
+    const { data, error } = await getSupabase()
+      .from('work_sheets')
+      .update({
+        payment_status: input.paymentStatus,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', input.id)
+      .select('id, payment_status')
+      .maybeSingle();
+    if (error) throw new Error(error.message);
+    if (!data) return null;
+    return {
+      id: String(data.id),
+      paymentStatus: data.payment_status === 'paid' ? 'paid' : 'unpaid',
+    };
   }
 
   throw new Error('Supabase database is not configured.');

@@ -21,6 +21,7 @@ import {
   formatDisplayDate,
   getInitials,
 } from '../lib/format.ts';
+import { useLanguage } from '../lib/i18n.tsx';
 import type { AuthUser, StaffSummary } from '../types.ts';
 
 interface StaffSectionProps {
@@ -42,6 +43,7 @@ export function StaffSection({
   onOpenWorkSheet,
   onNotify,
 }: StaffSectionProps) {
+  const { bi } = useLanguage();
   const isAdmin = user.role === 'admin';
   const [search, setSearch] = useState('');
 
@@ -109,12 +111,17 @@ export function StaffSection({
       setPassword('');
       setShowAddModal(false);
       await onReloadStaff();
-      onNotify('নতুন স্টাফ অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে।');
+      onNotify(
+        bi(
+          'নতুন স্টাফ অ্যাকাউন্ট সফলভাবে তৈরি হয়েছে।',
+          'New staff account created successfully.'
+        )
+      );
     } catch (err) {
       setFormError(
         err instanceof ApiError
           ? err.message
-          : 'স্টাফ তৈরি করতে সমস্যা হয়েছে।'
+          : bi('স্টাফ তৈরি করতে সমস্যা হয়েছে।', 'Failed to create staff account.')
       );
     } finally {
       setSavingStaff(false);
@@ -134,12 +141,17 @@ export function StaffSection({
       });
       setEditTarget(null);
       await onReloadStaff();
-      onNotify(`${editName}-এর তথ্য সফলভাবে আপডেট করা হয়েছে।`);
+      onNotify(
+        bi(
+          `${editName}-এর তথ্য সফলভাবে আপডেট করা হয়েছে।`,
+          `Updated profile for ${editName}.`
+        )
+      );
     } catch (err) {
       setEditError(
         err instanceof ApiError
           ? err.message
-          : 'স্টাফের তথ্য আপডেট করা যায়নি।'
+          : bi('স্টাফের তথ্য আপডেট করা যায়নি।', 'Could not update staff details.')
       );
     } finally {
       setEditingStaff(false);
@@ -153,12 +165,20 @@ export function StaffSection({
     setResetting(true);
     try {
       await api.updateStaffPassword(token, resetTarget.id, newPassword);
+      const targetName = resetTarget.name;
       setResetTarget(null);
       setNewPassword('');
-      onNotify(`${resetTarget.name}-এর পাসওয়ার্ড আপডেট করা হয়েছে।`);
+      onNotify(
+        bi(
+          `${targetName}-এর পাসওয়ার্ড আপডেট করা হয়েছে।`,
+          `Password updated for ${targetName}.`
+        )
+      );
     } catch (err) {
       setResetError(
-        err instanceof ApiError ? err.message : 'পাসওয়ার্ড আপডেট করা যায়নি।'
+        err instanceof ApiError
+          ? err.message
+          : bi('পাসওয়ার্ড আপডেট করা যায়নি।', 'Could not update password.')
       );
     } finally {
       setResetting(false);
@@ -173,10 +193,17 @@ export function StaffSection({
       const removedName = deleteTarget.name;
       setDeleteTarget(null);
       await onReloadStaff();
-      onNotify(`${removedName}-এর অ্যাকাউন্ট মুছে ফেলা হয়েছে।`);
+      onNotify(
+        bi(
+          `${removedName}-এর অ্যাকাউন্ট মুছে ফেলা হয়েছে।`,
+          `Deleted account for ${removedName}.`
+        )
+      );
     } catch (err) {
       onNotify(
-        err instanceof ApiError ? err.message : 'স্টাফ মুছে ফেলা যায়নি।'
+        err instanceof ApiError
+          ? err.message
+          : bi('স্টাফ মুছে ফেলা যায়নি।', 'Could not delete staff member.')
       );
     } finally {
       setDeleting(false);
@@ -185,7 +212,10 @@ export function StaffSection({
 
   function handleCopyCredentials() {
     if (!createdCreds) return;
-    const text = `স্টাফ লগইন তথ্য\nনাম: ${createdCreds.name}\nমোবাইল: ${createdCreds.phone}\nইমেইল: ${createdCreds.email}\nপাসওয়ার্ড: ${createdCreds.password}`;
+    const text = bi(
+      `স্টাফ লগইন তথ্য\nনাম: ${createdCreds.name}\nমোবাইল: ${createdCreds.phone}\nইমেইল: ${createdCreds.email}\nপাসওয়ার্ড: ${createdCreds.password}`,
+      `Staff Login Credentials\nName: ${createdCreds.name}\nMobile: ${createdCreds.phone}\nEmail: ${createdCreds.email}\nPassword: ${createdCreds.password}`
+    );
     navigator.clipboard?.writeText(text).then(() => {
       setCopiedCreds(true);
       setTimeout(() => setCopiedCreds(false), 2000);
@@ -198,15 +228,23 @@ export function StaffSection({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Studio Ledger / কর্মচারী ও স্টাফ
+            Studio Ledger / {bi('কর্মচারী ও স্টাফ', 'Employees & Staff')}
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white mt-1">
-            {isAdmin ? 'কর্মচারী ও কাজের হিসাব (Staff)' : 'আমার প্রোফাইল ও হিসাব'}
+            {isAdmin
+              ? bi('কর্মচারী ও কাজের হিসাব', 'Staff & Work Summary')
+              : bi('আমার প্রোফাইল ও হিসাব', 'My Profile & Totals')}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
             {isAdmin
-              ? 'কে কত টাকার কাজ করেছে দেখুন, কাজের শিট খুলুন এবং নতুন স্টাফ ক্রেডেনশিয়াল তৈরি করুন।'
-              : 'আপনার মোট কাজের টাকার হিসাব এবং সরাসরি কাজের শিট খোলার বাটন।'}
+              ? bi(
+                  'কে কত টাকার কাজ করেছে দেখুন, কাজের শিট খুলুন এবং নতুন স্টাফ ক্রেডেনশিয়াল তৈরি করুন।',
+                  'See how much each employee earned, open their work sheets, and manage staff credentials.'
+                )
+              : bi(
+                  'আপনার মোট কাজের টাকার হিসাব এবং সরাসরি কাজের শিট খোলার বাটন।',
+                  'Your combined work totals and quick access to your work sheets.'
+                )}
           </p>
         </div>
 
@@ -220,7 +258,7 @@ export function StaffSection({
             className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-4 h-4" />
-            নতুন স্টাফ যোগ করুন
+            {bi('নতুন স্টাফ যোগ করুন', 'Add New Staff')}
           </button>
         )}
       </div>
@@ -230,11 +268,15 @@ export function StaffSection({
         <div className="rounded-2xl border border-emerald-200 dark:border-emerald-900 bg-emerald-50/70 dark:bg-emerald-950/40 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="space-y-1">
             <p className="text-sm font-semibold text-emerald-950 dark:text-emerald-200">
-              স্টাফ ক্রেডেনশিয়াল তৈরি সম্পন্ন: {createdCreds.name}
+              {bi(
+                `স্টাফ ক্রেডেনশিয়াল তৈরি সম্পন্ন: ${createdCreds.name}`,
+                `Staff credentials created: ${createdCreds.name}`
+              )}
             </p>
             <p className="text-xs text-emerald-900 dark:text-emerald-300 font-mono">
-              মোবাইল: {createdCreds.phone} · ইমেইল: {createdCreds.email} · পাসওয়ার্ড:{' '}
-              {createdCreds.password}
+              {bi('মোবাইল:', 'Mobile:')} {createdCreds.phone} ·{' '}
+              {bi('ইমেইল:', 'Email:')} {createdCreds.email} ·{' '}
+              {bi('পাসওয়ার্ড:', 'Password:')} {createdCreds.password}
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -245,11 +287,12 @@ export function StaffSection({
             >
               {copiedCreds ? (
                 <>
-                  <Check className="w-3.5 h-3.5" /> কপি হয়েছে
+                  <Check className="w-3.5 h-3.5" /> {bi('কপি হয়েছে', 'Copied')}
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5" /> ক্রেডেনশিয়াল কপি
+                  <Copy className="w-3.5 h-3.5" />{' '}
+                  {bi('ক্রেডেনশিয়াল কপি', 'Copy Credentials')}
                 </>
               )}
             </button>
@@ -273,16 +316,21 @@ export function StaffSection({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="নাম, মোবাইল বা ইমেইল দিয়ে খুঁজুন..."
+            placeholder={bi(
+              'নাম, মোবাইল বা ইমেইল দিয়ে খুঁজুন...',
+              'Search by name, mobile, or email...'
+            )}
             className="w-full h-10 pl-10 pr-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
           />
         </div>
 
         <div className="text-sm text-slate-600 dark:text-slate-400 flex items-center gap-2 shrink-0">
-          <span>মোট কর্মচারী: {formatCount(filteredStaff.length)}</span>
+          <span>
+            {bi('মোট কর্মচারী:', 'Total Staff:')} {formatCount(filteredStaff.length)}
+          </span>
           <span aria-hidden="true">·</span>
           <span>
-            সর্বমোট কাজ:{' '}
+            {bi('সর্বমোট কাজ:', 'Combined Total:')}{' '}
             <strong className="font-mono tabular-nums text-slate-950 dark:text-white">
               {formatBdt(combinedTotal)}
             </strong>
@@ -297,24 +345,26 @@ export function StaffSection({
             <thead>
               <tr className="bg-slate-50 dark:bg-[#0F172A] border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-600 dark:text-slate-300">
                 <th className="py-3 px-4 w-12 text-center border-r border-slate-200/80 dark:border-slate-800">
-                  ক্রমিক
+                  {bi('ক্রমিক', 'SL')}
                 </th>
                 <th className="py-3 px-4 border-r border-slate-200/80 dark:border-slate-800">
-                  কর্মচারীর নাম (Name)
+                  {bi('কর্মচারীর নাম', 'Employee Name')}
                 </th>
                 <th className="py-3 px-4 border-r border-slate-200/80 dark:border-slate-800">
-                  মোবাইল নম্বর (Mobile)
+                  {bi('মোবাইল নম্বর', 'Mobile Number')}
                 </th>
                 <th className="py-3 px-4 border-r border-slate-200/80 dark:border-slate-800">
-                  ইমেইল (Email)
+                  {bi('ইমেইল', 'Email')}
                 </th>
                 <th className="py-3 px-4 text-right border-r border-slate-200/80 dark:border-slate-800">
-                  ইমেজ সংখ্যা
+                  {bi('ইমেজ সংখ্যা', 'Images')}
                 </th>
                 <th className="py-3 px-4 text-right border-r border-slate-200/80 dark:border-slate-800">
-                  মোট কাজের টাকা (Total ৳)
+                  {bi('মোট কাজের টাকা (৳)', 'Total Amount (৳)')}
                 </th>
-                <th className="py-3 px-4 text-right">কাজের শিট ও অ্যাকশন</th>
+                <th className="py-3 px-4 text-right">
+                  {bi('কাজের শিট ও অ্যাকশন', 'Work Sheet & Actions')}
+                </th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800 text-sm">
@@ -331,8 +381,14 @@ export function StaffSection({
                   <td colSpan={7} className="py-14 px-6 text-center">
                     <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                       {search
-                        ? 'আপনার সার্চের সাথে কোনো কর্মচারী পাওয়া যায়নি।'
-                        : 'এখনও কোনো কর্মচারী যোগ করা হয়নি।'}
+                        ? bi(
+                            'আপনার সার্চের সাথে কোনো কর্মচারী পাওয়া যায়নি।',
+                            'No employees matched your search.'
+                          )
+                        : bi(
+                            'এখনও কোনো কর্মচারী যোগ করা হয়নি।',
+                            'No staff members added yet.'
+                          )}
                     </p>
                     {isAdmin && !search && (
                       <button
@@ -341,7 +397,7 @@ export function StaffSection({
                         className="mt-4 inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#5B52E5] text-white text-xs font-medium hover:bg-[#4B42D1] transition-colors cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        প্রথম স্টাফ যোগ করুন
+                        {bi('প্রথম স্টাফ যোগ করুন', 'Add First Staff')}
                       </button>
                     )}
                   </td>
@@ -365,7 +421,9 @@ export function StaffSection({
                             {member.name}
                           </p>
                           <p className="text-xs text-slate-500 dark:text-slate-400">
-                            {formatCount(member.sheetCount ?? 0)} শিট · সর্বশেষ কাজ:{' '}
+                            {formatCount(member.sheetCount ?? 0)}{' '}
+                            {bi('শিট', 'sheets')} ·{' '}
+                            {bi('সর্বশেষ কাজ:', 'Last work:')}{' '}
                             {formatDisplayDate(member.lastWorkDate)}
                           </p>
                         </div>
@@ -391,7 +449,7 @@ export function StaffSection({
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EEF2FF] dark:bg-[#1E293B] text-[#4338CA] dark:text-[#60A5FA] hover:bg-[#E0E7FF] dark:hover:bg-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Table2 className="w-3.5 h-3.5" />
-                          কাজের শিট দেখুন
+                          {bi('কাজের শিট দেখুন', 'View Sheets')}
                         </button>
 
                         {isAdmin && member.role === 'staff' && (
@@ -405,8 +463,11 @@ export function StaffSection({
                                 setEditEmail(member.email);
                                 setEditError(null);
                               }}
-                              title="তথ্য এডিট করুন (নাম, মোবাইল, ইমেইল)"
-                              aria-label="তথ্য এডিট করুন"
+                              title={bi(
+                                'তথ্য এডিট করুন (নাম, মোবাইল, ইমেইল)',
+                                'Edit Info (Name, Mobile, Email)'
+                              )}
+                              aria-label={bi('তথ্য এডিট করুন', 'Edit staff info')}
                               className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                             >
                               <Pencil className="w-4 h-4" />
@@ -418,8 +479,8 @@ export function StaffSection({
                                 setNewPassword('');
                                 setResetError(null);
                               }}
-                              title="পাসওয়ার্ড পরিবর্তন"
-                              aria-label="পাসওয়ার্ড পরিবর্তন"
+                              title={bi('পাসওয়ার্ড পরিবর্তন', 'Change Password')}
+                              aria-label={bi('পাসওয়ার্ড পরিবর্তন', 'Change password')}
                               className="p-1.5 rounded-lg text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
                             >
                               <KeyRound className="w-4 h-4" />
@@ -427,8 +488,8 @@ export function StaffSection({
                             <button
                               type="button"
                               onClick={() => setDeleteTarget(member)}
-                              title="স্টাফ মুছুন"
-                              aria-label="স্টাফ মুছুন"
+                              title={bi('স্টাফ মুছুন', 'Delete Staff')}
+                              aria-label={bi('স্টাফ মুছুন', 'Delete staff')}
                               className="p-1.5 rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors cursor-pointer"
                             >
                               <Trash2 className="w-4 h-4" />
@@ -460,10 +521,13 @@ export function StaffSection({
                   id="add-staff-title"
                   className="text-lg font-bold text-slate-900 dark:text-white"
                 >
-                  নতুন স্টাফ ক্রেডেনশিয়াল তৈরি
+                  {bi('নতুন স্টাফ ক্রেডেনশিয়াল তৈরি', 'Create Staff Credentials')}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  কর্মচারীর নাম, মোবাইল নম্বর, ইমেইল ও পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি করুন।
+                  {bi(
+                    'কর্মচারীর নাম, মোবাইল নম্বর, ইমেইল ও পাসওয়ার্ড দিয়ে অ্যাকাউন্ট তৈরি করুন।',
+                    'Create a login account with name, mobile number, email, and password.'
+                  )}
                 </p>
               </div>
               <button
@@ -485,21 +549,21 @@ export function StaffSection({
             <form onSubmit={handleCreateStaff} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  কর্মচারীর নাম (Name)
+                  {bi('কর্মচারীর নাম', 'Employee Name')}
                 </label>
                 <input
                   type="text"
                   required
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="যেমন: তানভীর আহমেদ"
+                  placeholder={bi('যেমন: তানভীর আহমেদ', 'e.g. Tanvir Ahmed')}
                   className="w-full h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  মোবাইল নম্বর (Mobile Number)
+                  {bi('মোবাইল নম্বর', 'Mobile Number')}
                 </label>
                 <input
                   type="tel"
@@ -513,7 +577,7 @@ export function StaffSection({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  ইমেইল (Email)
+                  {bi('ইমেইল', 'Email')}
                 </label>
                 <input
                   type="email"
@@ -527,7 +591,7 @@ export function StaffSection({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  লগইন পাসওয়ার্ড (Password)
+                  {bi('লগইন পাসওয়ার্ড', 'Login Password')}
                 </label>
                 <div className="relative">
                   <input
@@ -536,7 +600,10 @@ export function StaffSection({
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন"
+                    placeholder={bi(
+                      'কমপক্ষে ৬ অক্ষরের পাসওয়ার্ড দিন',
+                      'Minimum 6 characters'
+                    )}
                     className="w-full h-10 pl-3.5 pr-10 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
                   />
                   <button
@@ -559,7 +626,7 @@ export function StaffSection({
                   onClick={() => setShowAddModal(false)}
                   className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  বাতিল
+                  {bi('বাতিল', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -567,7 +634,7 @@ export function StaffSection({
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-sm font-medium disabled:opacity-50 cursor-pointer"
                 >
                   {savingStaff && <Loader2 className="w-4 h-4 animate-spin" />}
-                  স্টাফ তৈরি করুন
+                  {bi('স্টাফ তৈরি করুন', 'Create Staff')}
                 </button>
               </div>
             </form>
@@ -590,10 +657,13 @@ export function StaffSection({
                   id="edit-staff-title"
                   className="text-lg font-bold text-slate-900 dark:text-white"
                 >
-                  কর্মচারীর তথ্য এডিট করুন
+                  {bi('কর্মচারীর তথ্য এডিট করুন', 'Edit Employee Details')}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  কর্মচারীর নাম, মোবাইল নম্বর এবং ইমেইল পরিবর্তন করুন।
+                  {bi(
+                    'কর্মচারীর নাম, মোবাইল নম্বর এবং ইমেইল পরিবর্তন করুন।',
+                    'Update the employee’s name, mobile number, and email address.'
+                  )}
                 </p>
               </div>
               <button
@@ -615,21 +685,21 @@ export function StaffSection({
             <form onSubmit={handleUpdateStaff} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  কর্মচারীর নাম (Name)
+                  {bi('কর্মচারীর নাম', 'Employee Name')}
                 </label>
                 <input
                   type="text"
                   required
                   value={editName}
                   onChange={(e) => setEditName(e.target.value)}
-                  placeholder="কর্মচারীর নাম লিখুন"
+                  placeholder={bi('কর্মচারীর নাম লিখুন', 'Enter employee name')}
                   className="w-full h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  মোবাইল নম্বর (Mobile Number)
+                  {bi('মোবাইল নম্বর', 'Mobile Number')}
                 </label>
                 <input
                   type="tel"
@@ -643,7 +713,7 @@ export function StaffSection({
 
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  ইমেইল (Email)
+                  {bi('ইমেইল', 'Email')}
                 </label>
                 <input
                   type="email"
@@ -661,7 +731,7 @@ export function StaffSection({
                   onClick={() => setEditTarget(null)}
                   className="px-4 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  বাতিল
+                  {bi('বাতিল', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -669,7 +739,7 @@ export function StaffSection({
                   className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-sm font-medium disabled:opacity-50 cursor-pointer"
                 >
                   {editingStaff && <Loader2 className="w-4 h-4 animate-spin" />}
-                  আপডেট করুন
+                  {bi('আপডেট করুন', 'Save Changes')}
                 </button>
               </div>
             </form>
@@ -688,7 +758,7 @@ export function StaffSection({
             <div className="flex items-start justify-between gap-2">
               <div>
                 <h2 className="text-base font-bold text-slate-900 dark:text-white">
-                  পাসওয়ার্ড পরিবর্তন করুন
+                  {bi('পাসওয়ার্ড পরিবর্তন করুন', 'Change Password')}
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {resetTarget.name} · {resetTarget.phone}
@@ -712,7 +782,7 @@ export function StaffSection({
             <form onSubmit={handleResetPassword} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                  নতুন পাসওয়ার্ড
+                  {bi('নতুন পাসওয়ার্ড', 'New Password')}
                 </label>
                 <input
                   type="text"
@@ -720,7 +790,7 @@ export function StaffSection({
                   minLength={6}
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="নতুন পাসওয়ার্ড লিখুন"
+                  placeholder={bi('নতুন পাসওয়ার্ড লিখুন', 'Enter new password')}
                   className="w-full h-10 px-3.5 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] text-sm text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
                 />
               </div>
@@ -731,7 +801,7 @@ export function StaffSection({
                   onClick={() => setResetTarget(null)}
                   className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
                 >
-                  বাতিল
+                  {bi('বাতিল', 'Cancel')}
                 </button>
                 <button
                   type="submit"
@@ -739,7 +809,7 @@ export function StaffSection({
                   className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
                 >
                   {resetting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                  সংরক্ষণ করুন
+                  {bi('সংরক্ষণ করুন', 'Save')}
                 </button>
               </div>
             </form>
@@ -756,11 +826,13 @@ export function StaffSection({
         >
           <div className="w-full max-w-sm rounded-2xl bg-white dark:bg-[#131B2E] border border-slate-200 dark:border-slate-800 shadow-xl p-6 space-y-4">
             <h2 className="text-base font-bold text-slate-900 dark:text-white">
-              স্টাফ মুছে ফেলতে চান?
+              {bi('স্টাফ মুছে ফেলতে চান?', 'Delete Staff Member?')}
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              <strong>{deleteTarget.name}</strong>-এর অ্যাকাউন্ট মুছে ফেললে তার সব কাজের
-              রেকর্ডও মুছে যাবে। এই কাজটি আর ফিরিয়ে আনা যাবে না।
+              {bi(
+                `${deleteTarget.name}-এর অ্যাকাউন্ট মুছে ফেললে তার সব কাজের রেকর্ডও মুছে যাবে। এই কাজটি আর ফিরিয়ে আনা যাবে না।`,
+                `Deleting ${deleteTarget.name} will permanently remove their account and all associated work records. This action cannot be undone.`
+              )}
             </p>
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
@@ -768,7 +840,7 @@ export function StaffSection({
                 onClick={() => setDeleteTarget(null)}
                 className="px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 text-xs font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer"
               >
-                বাতিল
+                {bi('বাতিল', 'Cancel')}
               </button>
               <button
                 type="button"
@@ -777,7 +849,7 @@ export function StaffSection({
                 className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-medium disabled:opacity-50 cursor-pointer"
               >
                 {deleting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-                মুছে ফেলুন
+                {bi('মুছে ফেলুন', 'Delete')}
               </button>
             </div>
           </div>

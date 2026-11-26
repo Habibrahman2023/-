@@ -2,6 +2,7 @@ import type {
   AuthUser,
   DashboardData,
   DbStatus,
+  PaymentStatus,
   StaffSummary,
   WorkEntry,
   WorkSheetSummary,
@@ -141,6 +142,20 @@ export const api = {
         method: 'PATCH',
         token,
         body: { name },
+      }
+    ),
+
+  updateWorkSheetPaymentStatus: (
+    token: string,
+    sheetId: string,
+    paymentStatus: PaymentStatus
+  ) =>
+    request<{ sheet: { id: string; paymentStatus: PaymentStatus } }>(
+      `/api/work-sheets/${encodeURIComponent(sheetId)}/payment-status`,
+      {
+        method: 'PATCH',
+        token,
+        body: { paymentStatus },
       }
     ),
 

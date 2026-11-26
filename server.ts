@@ -31,6 +31,7 @@ import {
   updateStaffPassword,
   updateStaffProfile,
   updateWorkEntry,
+  updateWorkSheetPaymentStatus,
 } from './server/db.ts';
 import type { AuthUser } from './src/types.ts';
 
@@ -570,6 +571,43 @@ async function startServer(): Promise<void> {
       res.status(mapped.status).json({ error: mapped.message });
     }
   });
+
+  // Admin-only: update work sheet payment status (paid / unpaid)
+  app.patch(
+    '/api/work-sheets/:id/payment-status',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthedRequest, res) => {
+      try {
+        const sheetId = req.params.id;
+        if (!isValidUuid(sheetId)) {
+          res.status(400).json({ error: 'অবৈধ শিট আইডি।' });
+          return;
+        }
+        const rawStatus =
+          typeof req.body?.paymentStatus === 'string'
+            ? req.body.paymentStatus.trim().toLowerCase()
+            : '';
+        if (rawStatus !== 'paid' && rawStatus !== 'unpaid') {
+          res.status(400).json({ error: 'পেমেন্ট স্ট্যাটাস paid অথবা unpaid হতে হবে।' });
+          return;
+        }
+
+        const updated = await updateWorkSheetPaymentStatus({
+          id: sheetId,
+          paymentStatus: rawStatus,
+        });
+        if (!updated) {
+          res.status(404).json({ error: 'কাজের শিট খুঁজে পাওয়া যায়নি।' });
+          return;
+        }
+        res.json({ sheet: updated });
+      } catch (err) {
+        const mapped = mapPgError(err);
+        res.status(mapped.status).json({ error: mapped.message });
+      }
+    }
+  );
 
   app.delete('/api/work-sheets/:id', requireAuth, async (req: AuthedRequest, res) => {
     try {

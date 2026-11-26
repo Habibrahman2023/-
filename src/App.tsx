@@ -7,6 +7,7 @@ import {
   LogOut,
   Menu,
   Moon,
+  RefreshCw,
   Sun,
   User,
   Users,
@@ -18,6 +19,11 @@ import { StaffSection } from './components/StaffSection.tsx';
 import { WorkGridView } from './components/WorkGridView.tsx';
 import { api, ApiError } from './lib/api.ts';
 import { getInitials } from './lib/format.ts';
+import {
+  LanguageProvider,
+  LanguageToggle,
+  useLanguage,
+} from './lib/i18n.tsx';
 import type {
   AuthUser,
   DashboardData,
@@ -28,7 +34,9 @@ import type {
 
 type NavTab = 'dashboard' | 'staff' | 'work-grid';
 
-export default function App() {
+function AppShell() {
+  const { bi } = useLanguage();
+
   // In-memory session state (never persisted in localStorage/sessionStorage)
   const [token, setToken] = useState<string | null>(null);
   const [user, setUser] = useState<AuthUser | null>(null);
@@ -56,6 +64,8 @@ export default function App() {
   const [selectedEmployeeId, setSelectedEmployeeId] = useState<string | null>(
     null
   );
+  const [refreshTrigger, setRefreshTrigger] = useState(0);
+  const [globalRefreshing, setGlobalRefreshing] = useState(false);
 
   const [toast, setToast] = useState<string | null>(null);
 
@@ -80,12 +90,15 @@ export default function App() {
         connected: false,
         mode: 'unconfigured',
         hasAdmin: false,
-        error: 'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।',
+        error: bi(
+          'সার্ভারের সাথে সংযোগ স্থাপন করা যায়নি।',
+          'Unable to connect to the server.'
+        ),
       });
     } finally {
       setStatusLoading(false);
     }
-  }, []);
+  }, [bi]);
 
   useEffect(() => {
     void loadDbStatus();
@@ -113,14 +126,17 @@ export default function App() {
           notify(
             err instanceof ApiError
               ? err.message
-              : 'ড্যাশবোর্ড ডেটা লোড করা যায়নি।'
+              : bi(
+                  'ড্যাশবোর্ড ডেটা লোড করা যায়নি।',
+                  'Could not load dashboard data.'
+                )
           );
         }
       } finally {
         setDashboardLoading(false);
       }
     },
-    [notify]
+    [notify, bi]
   );
 
   const loadStaff = useCallback(
@@ -137,14 +153,17 @@ export default function App() {
           notify(
             err instanceof ApiError
               ? err.message
-              : 'কর্মচারী তালিকা লোড করা যায়নি।'
+              : bi(
+                  'কর্মচারী তালিকা লোড করা যায়নি।',
+                  'Could not load staff list.'
+                )
           );
         }
       } finally {
         setStaffLoading(false);
       }
     },
-    [notify]
+    [notify, bi]
   );
 
   useEffect(() => {
@@ -162,7 +181,7 @@ export default function App() {
     setUser(newUser);
     setActiveTab('dashboard');
     setSelectedEmployeeId(newUser.role === 'staff' ? newUser.id : null);
-    notify(`স্বাগতম, ${newUser.name}`);
+    notify(bi(`স্বাগতম, ${newUser.name}`, `Welcome, ${newUser.name}`));
   }
 
   function handleLogout() {
@@ -180,6 +199,21 @@ export default function App() {
     if (!token) return;
     void loadDashboard(token, dashboardRange, dashboardFilter);
     void loadStaff(token);
+  }
+
+  async function handleGlobalRefresh() {
+    if (!token || globalRefreshing) return;
+    setGlobalRefreshing(true);
+    setRefreshTrigger((prev) => prev + 1);
+    try {
+      await Promise.all([
+        loadDashboard(token, dashboardRange, dashboardFilter),
+        loadStaff(token),
+      ]);
+      notify(bi('ডাটা আপডেট করা হয়েছে।', 'Data updated.'));
+    } finally {
+      setGlobalRefreshing(false);
+    }
   }
 
   if (!token || !user) {
@@ -201,14 +235,22 @@ export default function App() {
     icon: React.ComponentType<{ className?: string }>;
   }> = isAdmin
     ? [
-        { id: 'dashboard', label: 'হোম', icon: Home },
-        { id: 'staff', label: 'স্টাফ', icon: Users },
-        { id: 'work-grid', label: 'কাজের শিট', icon: FileSpreadsheet },
+        { id: 'dashboard', label: bi('হোম', 'Home'), icon: Home },
+        { id: 'staff', label: bi('স্টাফ', 'Staff'), icon: Users },
+        {
+          id: 'work-grid',
+          label: bi('কাজের শিট', 'Sheets'),
+          icon: FileSpreadsheet,
+        },
       ]
     : [
-        { id: 'dashboard', label: 'হোম', icon: Home },
-        { id: 'work-grid', label: 'কাজের শিট', icon: FileSpreadsheet },
-        { id: 'staff', label: 'প্রোফাইল', icon: User },
+        { id: 'dashboard', label: bi('হোম', 'Home'), icon: Home },
+        {
+          id: 'work-grid',
+          label: bi('কাজের শিট', 'Sheets'),
+          icon: FileSpreadsheet,
+        },
+        { id: 'staff', label: bi('প্রোফাইল', 'Profile'), icon: User },
       ];
 
   return (
@@ -220,7 +262,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('dashboard')}
-            title="Studio Ledger — হোম"
+            title={bi('Studio Ledger — হোম', 'Studio Ledger — Home')}
             aria-label="Studio Ledger Home"
             className="w-11 h-11 rounded-2xl bg-[#5B52E5] hover:bg-[#4B42D1] dark:bg-[#182135] dark:hover:bg-[#1E2A44] text-white dark:text-[#4C8DFF] shadow-xs dark:shadow-none flex items-center justify-center transition-colors cursor-pointer"
           >
@@ -228,7 +270,10 @@ export default function App() {
           </button>
 
           {/* Stacked Icon + Label Navigation */}
-          <nav className="w-full flex flex-col items-center gap-2 px-2" aria-label="Primary Navigation">
+          <nav
+            className="w-full flex flex-col items-center gap-2 px-2"
+            aria-label="Primary Navigation"
+          >
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
@@ -264,7 +309,11 @@ export default function App() {
           <button
             type="button"
             onClick={() => setDarkMode((prev) => !prev)}
-            title={darkMode ? 'লাইট মোড চালু করুন' : 'ডার্ক মোড চালু করুন'}
+            title={
+              darkMode
+                ? bi('লাইট মোড চালু করুন', 'Switch to light mode')
+                : bi('ডার্ক মোড চালু করুন', 'Switch to dark mode')
+            }
             aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
             className="w-11 h-11 rounded-2xl bg-amber-50 hover:bg-amber-100 border border-amber-200/70 text-amber-600 dark:border-transparent dark:bg-[#2A2417] dark:hover:bg-[#3A311E] dark:text-[#F5B82E] flex items-center justify-center transition-colors cursor-pointer"
           >
@@ -274,7 +323,7 @@ export default function App() {
           <button
             type="button"
             onClick={handleLogout}
-            title="লগআউট (Sign Out)"
+            title={bi('লগআউট', 'Sign Out')}
             aria-label="Sign Out"
             className="w-11 h-11 rounded-2xl bg-slate-100 hover:bg-red-50 text-slate-500 hover:text-red-600 dark:bg-[#161D2C] dark:hover:bg-red-500/20 dark:text-slate-400 dark:hover:text-red-400 flex items-center justify-center transition-colors cursor-pointer"
           >
@@ -343,8 +392,12 @@ export default function App() {
                   {getInitials(user.name)}
                 </div>
                 <div className="min-w-0 text-xs">
-                  <p className="font-semibold text-slate-900 dark:text-white truncate">{user.name}</p>
-                  <p className="text-slate-500 dark:text-slate-400 font-mono truncate">{user.phone}</p>
+                  <p className="font-semibold text-slate-900 dark:text-white truncate">
+                    {user.name}
+                  </p>
+                  <p className="text-slate-500 dark:text-slate-400 font-mono truncate">
+                    {user.phone}
+                  </p>
                 </div>
               </div>
               <div className="flex items-center gap-2">
@@ -353,8 +406,12 @@ export default function App() {
                   onClick={() => setDarkMode((prev) => !prev)}
                   className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 dark:bg-[#2A2417] text-amber-700 dark:text-[#F5B82E] border border-amber-200/70 dark:border-transparent text-xs font-medium"
                 >
-                  {darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                  {darkMode ? 'লাইট' : 'ডার্ক'}
+                  {darkMode ? (
+                    <Sun className="w-3.5 h-3.5" />
+                  ) : (
+                    <Moon className="w-3.5 h-3.5" />
+                  )}
+                  {darkMode ? bi('লাইট', 'Light') : bi('ডার্ক', 'Dark')}
                 </button>
                 <button
                   type="button"
@@ -362,7 +419,7 @@ export default function App() {
                   className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-slate-100 dark:bg-[#161D2C] text-slate-600 dark:text-slate-300 hover:bg-red-50 hover:text-red-600 dark:hover:text-red-400 text-xs font-medium"
                 >
                   <LogOut className="w-3.5 h-3.5" />
-                  লগআউট
+                  {bi('লগআউট', 'Logout')}
                 </button>
               </div>
             </div>
@@ -372,7 +429,7 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-[84px] flex flex-col min-w-0">
-        {/* Top Bar (Mobile menu + Context + Account) */}
+        {/* Top Bar (Mobile menu + Context + Language Toggle + Account) */}
         <header className="sticky top-0 z-30 h-14 bg-white/90 dark:bg-[#131B2E]/90 backdrop-blur border-b border-slate-200/80 dark:border-slate-800 px-4 sm:px-6 flex items-center justify-between gap-4">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -384,24 +441,50 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <span className="text-sm font-medium text-slate-700 dark:text-slate-200 truncate">
-              {activeTab === 'dashboard' && 'হোম · ড্যাশবোর্ড'}
+              {activeTab === 'dashboard' && bi('হোম · ড্যাশবোর্ড', 'Home · Dashboard')}
               {activeTab === 'staff' &&
-                (isAdmin ? 'স্টাফ ও কাজের হিসাব' : 'আমার প্রোফাইল')}
-              {activeTab === 'work-grid' && 'কাজের শিট (Work Sheet)'}
+                (isAdmin
+                  ? bi('স্টাফ ও কাজের হিসাব', 'Staff & Work Summary')
+                  : bi('আমার প্রোফাইল', 'My Profile'))}
+              {activeTab === 'work-grid' && bi('কাজের শিট', 'Work Sheets')}
             </span>
           </div>
 
-          <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-300 shrink-0">
-            <div className="w-7 h-7 rounded-full bg-indigo-50 dark:bg-[#182135] text-[#5B52E5] dark:text-[#4C8DFF] text-[11px] font-semibold flex items-center justify-center shrink-0">
-              {getInitials(user.name)}
+          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleGlobalRefresh()}
+              disabled={globalRefreshing || dashboardLoading || staffLoading}
+              title={bi('সকল পেজের ডাটা আপডেট করুন', 'Refresh latest data')}
+              className="inline-flex items-center gap-1.5 h-9 px-3 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#182135] text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 hover:border-slate-300 dark:hover:border-slate-600 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              <RefreshCw
+                className={`w-3.5 h-3.5 text-[#5B52E5] dark:text-[#60A5FA] ${
+                  globalRefreshing || dashboardLoading || staffLoading
+                    ? 'animate-spin'
+                    : ''
+                }`}
+              />
+              <span>{bi('ডাটা আপডেট', 'Data Update')}</span>
+            </button>
+
+            <LanguageToggle />
+
+            <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+              <div className="w-7 h-7 rounded-full bg-indigo-50 dark:bg-[#182135] text-[#5B52E5] dark:text-[#4C8DFF] text-[11px] font-semibold flex items-center justify-center shrink-0">
+                {getInitials(user.name)}
+              </div>
+              <span className="hidden sm:inline font-medium text-slate-800 dark:text-slate-100">
+                {user.name}
+              </span>
+              <span
+                className="hidden sm:inline text-slate-300 dark:text-slate-600"
+                aria-hidden="true"
+              >
+                ·
+              </span>
+              <span className="hidden md:inline font-mono">{user.phone}</span>
             </div>
-            <span className="hidden sm:inline font-medium text-slate-800 dark:text-slate-100">
-              {user.name}
-            </span>
-            <span className="hidden sm:inline text-slate-300 dark:text-slate-600" aria-hidden="true">
-              ·
-            </span>
-            <span className="font-mono">{user.phone}</span>
           </div>
         </header>
 
@@ -422,9 +505,6 @@ export default function App() {
               filter={dashboardFilter}
               onChangeRange={(r) => setDashboardRange(r)}
               onChangeFilter={(nextFilter) => setDashboardFilter(nextFilter)}
-              onRefresh={() =>
-                void loadDashboard(token, dashboardRange, dashboardFilter)
-              }
               onOpenStaffSection={() => setActiveTab('staff')}
               onOpenEmployeeSheet={(employeeId) => {
                 setSelectedEmployeeId(employeeId);
@@ -461,6 +541,7 @@ export default function App() {
               user={user}
               staffList={staffList}
               selectedEmployeeId={selectedEmployeeId}
+              refreshTrigger={refreshTrigger}
               onSelectEmployeeId={(id) => setSelectedEmployeeId(id)}
               onBackToStaff={() => setActiveTab('staff')}
               onDataChanged={handleDataChanged}
@@ -481,5 +562,13 @@ export default function App() {
         </div>
       )}
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <LanguageProvider>
+      <AppShell />
+    </LanguageProvider>
   );
 }

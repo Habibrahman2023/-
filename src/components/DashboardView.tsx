@@ -2,7 +2,6 @@ import React, { useMemo, useState } from 'react';
 import {
   ArrowRight,
   Calendar,
-  RefreshCw,
   RotateCcw,
   Table2,
   Users,
@@ -13,6 +12,7 @@ import {
   formatDisplayDate,
   getInitials,
 } from '../lib/format.ts';
+import { useLanguage } from '../lib/i18n.tsx';
 import type {
   AuthUser,
   DashboardData,
@@ -28,23 +28,26 @@ interface DashboardViewProps {
   filter: DashboardFilter;
   onChangeRange: (range: 7 | 30 | 90) => void;
   onChangeFilter: (filter: DashboardFilter) => void;
-  onRefresh: () => void;
   onOpenStaffSection: () => void;
   onOpenEmployeeSheet: (employeeId: string, employeeName: string) => void;
   onOpenMySheet: () => void;
 }
 
-const FILTER_PRESETS: Array<{ id: DashboardFilterPreset; label: string }> = [
-  { id: 'all', label: 'সব সময়' },
-  { id: 'today', label: 'আজকের দিন' },
-  { id: 'yesterday', label: 'গতকাল' },
-  { id: 'day_before_yesterday', label: 'গত পরশু' },
-  { id: 'this_week', label: 'এই সপ্তাহ' },
-  { id: 'last_week', label: 'গত সপ্তাহ' },
-  { id: 'two_weeks_ago', label: 'পরশু সপ্তাহ' },
-  { id: 'this_month', label: 'এই মাস' },
-  { id: 'last_month', label: 'গত মাস' },
-  { id: 'two_months_ago', label: 'তার আগের মাস' },
+const FILTER_PRESETS: Array<{
+  id: DashboardFilterPreset;
+  bn: string;
+  en: string;
+}> = [
+  { id: 'all', bn: 'সব সময়', en: 'All Time' },
+  { id: 'today', bn: 'আজকের দিন', en: 'Today' },
+  { id: 'yesterday', bn: 'গতকাল', en: 'Yesterday' },
+  { id: 'day_before_yesterday', bn: 'গত পরশু', en: '2 Days Ago' },
+  { id: 'this_week', bn: 'এই সপ্তাহ', en: 'This Week' },
+  { id: 'last_week', bn: 'গত সপ্তাহ', en: 'Last Week' },
+  { id: 'two_weeks_ago', bn: 'পরশু সপ্তাহ', en: '2 Weeks Ago' },
+  { id: 'this_month', bn: 'এই মাস', en: 'This Month' },
+  { id: 'last_month', bn: 'গত মাস', en: 'Last Month' },
+  { id: 'two_months_ago', bn: 'তার আগের মাস', en: '2 Months Ago' },
 ];
 
 function toLocalIso(d: Date): string {
@@ -118,20 +121,6 @@ function computePresetDates(preset: DashboardFilterPreset): DashboardFilter {
   }
 }
 
-function getActiveFilterLabel(filter: DashboardFilter): string {
-  if (filter.preset === 'custom') {
-    if (filter.startDate && filter.endDate && filter.startDate !== filter.endDate) {
-      return `${formatDisplayDate(filter.startDate)} – ${formatDisplayDate(filter.endDate)}`;
-    }
-    if (filter.startDate) {
-      return formatDisplayDate(filter.startDate);
-    }
-    return 'নির্দিষ্ট তারিখ';
-  }
-  const found = FILTER_PRESETS.find((p) => p.id === filter.preset);
-  return found ? found.label : 'সব সময়';
-}
-
 export function DashboardView({
   user,
   data,
@@ -140,15 +129,32 @@ export function DashboardView({
   filter,
   onChangeRange,
   onChangeFilter,
-  onRefresh,
   onOpenStaffSection,
   onOpenEmployeeSheet,
   onOpenMySheet,
 }: DashboardViewProps) {
+  const { bi } = useLanguage();
   const isAdmin = user.role === 'admin';
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const isFiltered = filter.preset !== 'all' && Boolean(filter.startDate);
-  const activeFilterLabel = getActiveFilterLabel(filter);
+
+  const activeFilterLabel = useMemo(() => {
+    if (filter.preset === 'custom') {
+      if (
+        filter.startDate &&
+        filter.endDate &&
+        filter.startDate !== filter.endDate
+      ) {
+        return `${formatDisplayDate(filter.startDate)} – ${formatDisplayDate(filter.endDate)}`;
+      }
+      if (filter.startDate) {
+        return formatDisplayDate(filter.startDate);
+      }
+      return bi('নির্দিষ্ট তারিখ', 'Custom Date');
+    }
+    const found = FILTER_PRESETS.find((p) => p.id === filter.preset);
+    return found ? bi(found.bn, found.en) : bi('সব সময়', 'All Time');
+  }, [filter, bi]);
 
   const dateRangeDisplay = useMemo(() => {
     if (!filter.startDate) return null;
@@ -229,7 +235,10 @@ export function DashboardView({
     const linePath =
       points.length > 1
         ? points
-            .map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
+            .map(
+              (p, idx) =>
+                `${idx === 0 ? 'M' : 'L'} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`
+            )
             .join(' ')
         : '';
 
@@ -269,29 +278,30 @@ export function DashboardView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Studio Ledger / {isAdmin ? 'অ্যাডমিন ওভারভিউ' : 'আমার ওভারভিউ'}
+            Studio Ledger /{' '}
+            {isAdmin
+              ? bi('অ্যাডমিন ওভারভিউ', 'Admin Overview')
+              : bi('আমার ওভারভিউ', 'My Overview')}
           </p>
           <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-slate-900 dark:text-white mt-1 [text-wrap:balance]">
-            {isAdmin ? 'মোট কাজের টাকার হিসাব' : `স্বাগতম, ${user.name}`}
+            {isAdmin
+              ? bi('মোট কাজের টাকার হিসাব', 'Total Work Revenue')
+              : bi(`স্বাগতম, ${user.name}`, `Welcome, ${user.name}`)}
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
             {isAdmin
-              ? 'সকল কর্মচারীর করা কাজের সর্বমোট টাকার হিসাব দিন, সপ্তাহ, মাস বা তারিখ অনুযায়ী দেখুন।'
-              : 'আপনার করা কাজের টাকার হিসাব দিন, সপ্তাহ, মাস বা নির্দিষ্ট তারিখ অনুযায়ী দেখুন।'}
+              ? bi(
+                  'সকল কর্মচারীর করা কাজের সর্বমোট টাকার হিসাব দিন, সপ্তাহ, মাস বা তারিখ অনুযায়ী দেখুন।',
+                  'Track combined work value across all staff by day, week, month, or custom date.'
+                )
+              : bi(
+                  'আপনার করা কাজের টাকার হিসাব দিন, সপ্তাহ, মাস বা নির্দিষ্ট তারিখ অনুযায়ী দেখুন।',
+                  'Track your completed work value by day, week, month, or custom date.'
+                )}
           </p>
         </div>
 
         <div className="flex items-center gap-2.5 shrink-0">
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] text-sm font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
-            আপডেট
-          </button>
-
           {isAdmin ? (
             <button
               type="button"
@@ -299,7 +309,7 @@ export function DashboardView({
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Users className="w-4 h-4" />
-              কর্মচারী সেকশন
+              {bi('কর্মচারী সেকশন', 'Staff Section')}
             </button>
           ) : (
             <button
@@ -308,7 +318,7 @@ export function DashboardView({
               className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               <Table2 className="w-4 h-4" />
-              কাজের গ্রিডে যান
+              {bi('কাজের শিটে যান', 'Open Work Sheets')}
             </button>
           )}
         </div>
@@ -319,10 +329,13 @@ export function DashboardView({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-200">
             <Calendar className="w-4 h-4 text-[#5B52E5] dark:text-[#60A5FA]" />
-            <span>সময় অনুযায়ী ফিল্টার</span>
+            <span>{bi('সময় অনুযায়ী ফিল্টার', 'Filter by Period')}</span>
             {dateRangeDisplay && (
               <>
-                <span className="text-slate-300 dark:text-slate-600" aria-hidden="true">
+                <span
+                  className="text-slate-300 dark:text-slate-600"
+                  aria-hidden="true"
+                >
                   ·
                 </span>
                 <span className="font-mono font-medium text-[#5B52E5] dark:text-[#60A5FA]">
@@ -339,7 +352,7 @@ export function DashboardView({
               className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5" />
-              ফিল্টার রিসেট (সব সময়)
+              {bi('ফিল্টার রিসেট (সব সময়)', 'Reset Filter (All Time)')}
             </button>
           )}
         </div>
@@ -363,7 +376,7 @@ export function DashboardView({
                       : 'bg-slate-100/90 dark:bg-slate-800/80 text-slate-700 dark:text-slate-300 hover:bg-slate-200/80 dark:hover:bg-slate-700/80 hover:text-slate-950 dark:hover:text-white'
                   }`}
                 >
-                  {preset.label}
+                  {bi(preset.bn, preset.en)}
                 </button>
               );
             })}
@@ -372,12 +385,12 @@ export function DashboardView({
           {/* Inline Custom Date Picker */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
             <span className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
-              তারিখ:
+              {bi('তারিখ:', 'Date:')}
             </span>
             <input
               type="date"
-              aria-label="শুরু তারিখ"
-              title="শুরু তারিখ (হতে)"
+              aria-label={bi('শুরু তারিখ', 'Start date')}
+              title={bi('শুরু তারিখ (হতে)', 'Start Date (From)')}
               value={filter.startDate ?? ''}
               onChange={(e) => {
                 setHoveredIdx(null);
@@ -388,8 +401,8 @@ export function DashboardView({
             <span className="text-xs text-slate-400 dark:text-slate-500">—</span>
             <input
               type="date"
-              aria-label="শেষ তারিখ"
-              title="শেষ তারিখ (পর্যন্ত)"
+              aria-label={bi('শেষ তারিখ', 'End date')}
+              title={bi('শেষ তারিখ (পর্যন্ত)', 'End Date (To)')}
               value={filter.endDate ?? ''}
               onChange={(e) => {
                 setHoveredIdx(null);
@@ -408,11 +421,20 @@ export function DashboardView({
             <p className="text-sm font-medium text-slate-600 dark:text-slate-300">
               {isFiltered
                 ? isAdmin
-                  ? `সকল কর্মচারীর মোট কাজ — ${activeFilterLabel}`
-                  : `আমার মোট কাজ — ${activeFilterLabel}`
+                  ? bi(
+                      `সকল কর্মচারীর মোট কাজ — ${activeFilterLabel}`,
+                      `Combined Staff Work — ${activeFilterLabel}`
+                    )
+                  : bi(
+                      `আমার মোট কাজ — ${activeFilterLabel}`,
+                      `My Work Total — ${activeFilterLabel}`
+                    )
                 : isAdmin
-                  ? 'সকল কর্মচারীর মোট কাজ (Grand Total)'
-                  : 'আমার মোট কাজের পরিমাণ (My Total)'}
+                  ? bi(
+                      'সকল কর্মচারীর মোট কাজ (Grand Total)',
+                      'Grand Total Across All Staff'
+                    )
+                  : bi('আমার মোট কাজের পরিমাণ', 'My Total Work Value')}
             </p>
 
             {loading && !data ? (
@@ -426,14 +448,14 @@ export function DashboardView({
             <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400 pt-1">
               {isFiltered ? (
                 <span>
-                  সব সময়ের সর্বমোট:{' '}
+                  {bi('সব সময়ের সর্বমোট:', 'All-Time Total:')}{' '}
                   <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                     {formatBdt(data?.allTimeAmount ?? 0)}
                   </strong>
                 </span>
               ) : (
                 <span>
-                  গত {range} দিনে:{' '}
+                  {bi(`গত ${range} দিনে:`, `Last ${range} days:`)}{' '}
                   <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                     {formatBdt(data?.rangeAmount ?? 0)}
                   </strong>
@@ -441,14 +463,14 @@ export function DashboardView({
               )}
               <span aria-hidden="true">·</span>
               <span>
-                মোট ইমেজ:{' '}
+                {bi('মোট ইমেজ:', 'Total Images:')}{' '}
                 <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   {formatCount(data?.totalImages ?? 0)}
                 </strong>
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                মোট এন্ট্রি:{' '}
+                {bi('মোট এন্ট্রি:', 'Entries:')}{' '}
                 <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                   {formatCount(data?.totalEntries ?? 0)}
                 </strong>
@@ -457,7 +479,7 @@ export function DashboardView({
                 <>
                   <span aria-hidden="true">·</span>
                   <span>
-                    মোট কর্মচারী:{' '}
+                    {bi('মোট কর্মচারী:', 'Total Staff:')}{' '}
                     <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
                       {formatCount(data?.staffCount ?? 0)}
                     </strong>
@@ -474,7 +496,10 @@ export function DashboardView({
                 onClick={onOpenStaffSection}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white dark:bg-[#1B2540] border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-800 dark:text-slate-100 hover:border-indigo-300 dark:hover:border-indigo-500 hover:text-[#5B52E5] dark:hover:text-[#7AA7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                কে কত টাকার কাজ করেছে দেখুন
+                {bi(
+                  'কে কত টাকার কাজ করেছে দেখুন',
+                  'View Breakdown by Staff'
+                )}
                 <ArrowRight className="w-4 h-4" />
               </button>
             ) : (
@@ -483,7 +508,7 @@ export function DashboardView({
                 onClick={onOpenMySheet}
                 className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white dark:bg-[#1B2540] border border-slate-200 dark:border-slate-700 text-sm font-medium text-slate-800 dark:text-slate-100 hover:border-indigo-300 dark:hover:border-indigo-500 hover:text-[#5B52E5] dark:hover:text-[#7AA7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                নতুন কাজ যোগ করুন
+                {bi('নতুন কাজ যোগ করুন', 'Add New Work')}
                 <ArrowRight className="w-4 h-4" />
               </button>
             )}
@@ -506,16 +531,19 @@ export function DashboardView({
           <div className="flex flex-wrap items-center justify-between gap-3 mb-5">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                দৈনিক কাজের টাকার গ্রাফ (Work Value Trend)
+                {bi('দৈনিক কাজের টাকার গ্রাফ', 'Daily Work Value Trend')}
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 {activePoint
                   ? `${activePoint.label} · ${formatBdt(activePoint.amount)} · ${formatCount(
                       activePoint.images
-                    )} ইমেজ`
+                    )} ${bi('ইমেজ', 'images')}`
                   : isFiltered
                     ? `${activeFilterLabel}: ${formatBdt(data?.totalAmount ?? 0)}`
-                    : `গত ${range} দিনের মোট কাজ: ${formatBdt(data?.rangeAmount ?? 0)}`}
+                    : bi(
+                        `গত ${range} দিনের মোট কাজ: ${formatBdt(data?.rangeAmount ?? 0)}`,
+                        `Last ${range} days total: ${formatBdt(data?.rangeAmount ?? 0)}`
+                      )}
               </p>
             </div>
 
@@ -583,36 +611,37 @@ export function DashboardView({
                   );
                 })}
 
-                {/* Single-Day Bar (for Today / Yesterday / Day before yesterday / single date) */}
-                {chartGeometry.points.length === 1 && (() => {
-                  const p = chartGeometry.points[0];
-                  const barW = 48;
-                  const barH = Math.max(
-                    chartGeometry.padTop + chartGeometry.plotH - p.y,
-                    p.amount > 0 ? 4 : 0
-                  );
-                  return (
-                    <g>
-                      <rect
-                        x={p.x - barW / 2}
-                        y={p.y}
-                        width={barW}
-                        height={barH}
-                        rx={8}
-                        fill="#5B52E5"
-                        fillOpacity="0.85"
-                      />
-                      <text
-                        x={p.x}
-                        y={Math.max(p.y - 8, 12)}
-                        textAnchor="middle"
-                        className="fill-slate-800 dark:fill-slate-100 text-[11px] font-mono font-semibold"
-                      >
-                        {formatBdt(p.amount)}
-                      </text>
-                    </g>
-                  );
-                })()}
+                {/* Single-Day Bar */}
+                {chartGeometry.points.length === 1 &&
+                  (() => {
+                    const p = chartGeometry.points[0];
+                    const barW = 48;
+                    const barH = Math.max(
+                      chartGeometry.padTop + chartGeometry.plotH - p.y,
+                      p.amount > 0 ? 4 : 0
+                    );
+                    return (
+                      <g>
+                        <rect
+                          x={p.x - barW / 2}
+                          y={p.y}
+                          width={barW}
+                          height={barH}
+                          rx={8}
+                          fill="#5B52E5"
+                          fillOpacity="0.85"
+                        />
+                        <text
+                          x={p.x}
+                          y={Math.max(p.y - 8, 12)}
+                          textAnchor="middle"
+                          className="fill-slate-800 dark:fill-slate-100 text-[11px] font-mono font-semibold"
+                        >
+                          {formatBdt(p.amount)}
+                        </text>
+                      </g>
+                    );
+                  })()}
 
                 {/* Multi-day Area & Line */}
                 {chartGeometry.areaPath && (
@@ -705,11 +734,11 @@ export function DashboardView({
             <div className="flex items-center justify-between gap-2 mb-4">
               <div>
                 <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-                  কর্মচারী ভিত্তিক মোট কাজ
+                  {bi('কর্মচারী ভিত্তিক মোট কাজ', 'Work by Employee')}
                 </h2>
                 {isFiltered && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                    ফিল্টার: {activeFilterLabel}
+                    {bi('ফিল্টার:', 'Filter:')} {activeFilterLabel}
                   </p>
                 )}
               </div>
@@ -718,7 +747,7 @@ export function DashboardView({
                 onClick={onOpenStaffSection}
                 className="text-xs font-medium text-[#5B52E5] dark:text-[#60A5FA] hover:underline whitespace-nowrap shrink-0 cursor-pointer"
               >
-                সব দেখুন →
+                {bi('সব দেখুন →', 'View All →')}
               </button>
             </div>
 
@@ -734,17 +763,23 @@ export function DashboardView({
             ) : !data || data.staffBreakdown.length === 0 ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center py-8 px-4">
                 <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
-                  এখনও কোনো কর্মচারী যুক্ত করা হয়নি
+                  {bi(
+                    'এখনও কোনো কর্মচারী যুক্ত করা হয়নি',
+                    'No employees added yet'
+                  )}
                 </p>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 mb-4">
-                  স্টাফ সেকশন থেকে কর্মচারীর অ্যাকাউন্ট তৈরি করলে তাদের হিসাব এখানে দেখাবে।
+                  {bi(
+                    'স্টাফ সেকশন থেকে কর্মচারীর অ্যাকাউন্ট তৈরি করলে তাদের হিসাব এখানে দেখাবে।',
+                    'Create employee accounts in the Staff section to see their totals here.'
+                  )}
                 </p>
                 <button
                   type="button"
                   onClick={onOpenStaffSection}
                   className="px-3.5 py-2 rounded-xl bg-[#5B52E5] text-white text-xs font-medium hover:bg-[#4B42D1] transition-colors cursor-pointer"
                 >
-                  স্টাফ যোগ করুন
+                  {bi('স্টাফ যোগ করুন', 'Add Staff')}
                 </button>
               </div>
             ) : (
@@ -765,7 +800,8 @@ export function DashboardView({
                           {member.name}
                         </p>
                         <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                          {formatCount(member.totalImages)} ইমেজ · {member.entryCount} সারি
+                          {formatCount(member.totalImages)} {bi('ইমেজ', 'images')} ·{' '}
+                          {member.entryCount} {bi('সারি', 'rows')}
                         </p>
                       </div>
                     </div>
@@ -774,7 +810,7 @@ export function DashboardView({
                         {formatBdt(member.totalAmount)}
                       </p>
                       <p className="text-[11px] text-[#5B52E5] dark:text-[#60A5FA]">
-                        শিট দেখুন
+                        {bi('শিট দেখুন', 'View Sheet')}
                       </p>
                     </div>
                   </button>

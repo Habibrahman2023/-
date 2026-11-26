@@ -31,10 +31,13 @@ export interface StaffSummary {
   lastWorkDate: string | null;
 }
 
+export type PaymentStatus = 'paid' | 'unpaid';
+
 export interface WorkSheetSummary {
   id: string;
   employeeId: string;
   name: string;
+  paymentStatus: PaymentStatus;
   totalAmount: number;
   totalImages: number;
   entryCount: number;
