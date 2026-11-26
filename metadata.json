@@ -1,0 +1,6 @@
+{
+  "name": "Studio Ledger — কাজের হিসাব",
+  "description": "কর্মচারীদের কাজের তালিকা, স্প্রেডশিট গ্রিড এন্ট্রি এবং স্টুডিও বিলিং ড্যাশবোর্ড।",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

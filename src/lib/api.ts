@@ -1,0 +1,204 @@
+import type {
+  AuthUser,
+  DashboardData,
+  DbStatus,
+  StaffSummary,
+  WorkEntry,
+  WorkSheetSummary,
+} from '../types.ts';
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(
+  path: string,
+  options: {
+    method?: string;
+    token?: string | null;
+    body?: unknown;
+  } = {}
+): Promise<T> {
+  const headers: Record<string, string> = {};
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (options.token) {
+    headers.Authorization = `Bearer ${options.token}`;
+  }
+
+  const res = await fetch(path, {
+    method: options.method ?? 'GET',
+    headers,
+    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+  });
+
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new ApiError(
+      typeof data?.error === 'string' ? data.error : 'অনুরোধটি সম্পন্ন করা যায়নি।',
+      res.status
+    );
+  }
+  return data as T;
+}
+
+export const api = {
+  getAuthStatus: () => request<DbStatus>('/api/auth/status'),
+
+  adminSignUp: (payload: {
+    name: string;
+    phone: string;
+    email: string;
+    password: string;
+  }) =>
+    request<{ token: string; user: AuthUser }>('/api/auth/admin-signup', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  login: (payload: { identifier: string; password: string }) =>
+    request<{ token: string; user: AuthUser }>('/api/auth/login', {
+      method: 'POST',
+      body: payload,
+    }),
+
+  getMe: (token: string) => request<{ user: AuthUser }>('/api/auth/me', { token }),
+
+  getDashboard: (
+    token: string,
+    params: { range: 7 | 30 | 90; startDate?: string; endDate?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    qs.set('range', String(params.range));
+    if (params.startDate) qs.set('startDate', params.startDate);
+    if (params.endDate) qs.set('endDate', params.endDate);
+    return request<DashboardData>(`/api/dashboard?${qs.toString()}`, { token });
+  },
+
+  getStaff: (token: string) =>
+    request<{ staff: StaffSummary[] }>('/api/staff', { token }),
+
+  createStaff: (
+    token: string,
+    payload: { name: string; phone: string; email: string; password: string }
+  ) =>
+    request<{ staff: StaffSummary }>('/api/staff', {
+      method: 'POST',
+      token,
+      body: payload,
+    }),
+
+  updateStaff: (
+    token: string,
+    staffId: string,
+    payload: { name: string; phone: string; email: string }
+  ) =>
+    request<{ staff: AuthUser }>(`/api/staff/${encodeURIComponent(staffId)}`, {
+      method: 'PATCH',
+      token,
+      body: payload,
+    }),
+
+  updateStaffPassword: (token: string, staffId: string, password: string) =>
+    request<{ ok: boolean }>(`/api/staff/${encodeURIComponent(staffId)}/password`, {
+      method: 'PATCH',
+      token,
+      body: { password },
+    }),
+
+  deleteStaff: (token: string, staffId: string) =>
+    request<{ ok: boolean }>(`/api/staff/${encodeURIComponent(staffId)}`, {
+      method: 'DELETE',
+      token,
+    }),
+
+  getWorkSheets: (token: string, employeeId?: string) => {
+    const qs = employeeId ? `?employeeId=${encodeURIComponent(employeeId)}` : '';
+    return request<{ sheets: WorkSheetSummary[] }>(`/api/work-sheets${qs}`, {
+      token,
+    });
+  },
+
+  createWorkSheet: (
+    token: string,
+    payload: { name: string; employeeId?: string }
+  ) =>
+    request<{ sheet: WorkSheetSummary }>('/api/work-sheets', {
+      method: 'POST',
+      token,
+      body: payload,
+    }),
+
+  renameWorkSheet: (token: string, sheetId: string, name: string) =>
+    request<{ sheet: { id: string; name: string } }>(
+      `/api/work-sheets/${encodeURIComponent(sheetId)}`,
+      {
+        method: 'PATCH',
+        token,
+        body: { name },
+      }
+    ),
+
+  deleteWorkSheet: (token: string, sheetId: string) =>
+    request<{ ok: boolean }>(`/api/work-sheets/${encodeURIComponent(sheetId)}`, {
+      method: 'DELETE',
+      token,
+    }),
+
+  getWorkEntries: (
+    token: string,
+    params: { employeeId?: string; sheetId?: string; search?: string } = {}
+  ) => {
+    const qs = new URLSearchParams();
+    if (params.employeeId) qs.set('employeeId', params.employeeId);
+    if (params.sheetId) qs.set('sheetId', params.sheetId);
+    if (params.search) qs.set('search', params.search);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return request<{ entries: WorkEntry[] }>(`/api/work-entries${suffix}`, { token });
+  },
+
+  createWorkEntry: (
+    token: string,
+    payload: {
+      sheetId: string;
+      description: string;
+      imageItem: string;
+      imageQty: number;
+      rate: number;
+      workDate: string;
+    }
+  ) =>
+    request<{ entry: WorkEntry }>('/api/work-entries', {
+      method: 'POST',
+      token,
+      body: payload,
+    }),
+
+  updateWorkEntry: (
+    token: string,
+    id: string,
+    payload: {
+      description: string;
+      imageItem: string;
+      imageQty: number;
+      rate: number;
+      workDate: string;
+    }
+  ) =>
+    request<{ entry: WorkEntry }>(`/api/work-entries/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      token,
+      body: payload,
+    }),
+
+  deleteWorkEntry: (token: string, id: string) =>
+    request<{ ok: boolean }>(`/api/work-entries/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      token,
+    }),
+};
