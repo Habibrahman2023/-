@@ -266,6 +266,7 @@ export const api = {
     payload: {
       sheetId: string;
       description: string;
+      workType: string;
       imageItem: string;
       imageQty: number;
       rate: number;
@@ -283,6 +284,7 @@ export const api = {
     id: string,
     payload: {
       description: string;
+      workType: string;
       imageItem: string;
       imageQty: number;
       rate: number;

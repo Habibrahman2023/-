@@ -197,6 +197,7 @@ export async function ensureSchema(): Promise<void> {
       employee_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
       sheet_id UUID REFERENCES work_sheets(id) ON DELETE CASCADE,
       description TEXT NOT NULL DEFAULT '',
+      work_type TEXT NOT NULL DEFAULT '',
       image_item TEXT NOT NULL DEFAULT '',
       image_qty INTEGER NOT NULL DEFAULT 0 CHECK (image_qty >= 0),
       rate NUMERIC(12, 2) NOT NULL DEFAULT 0 CHECK (rate >= 0),
@@ -208,6 +209,9 @@ export async function ensureSchema(): Promise<void> {
 
     ALTER TABLE work_entries
       ADD COLUMN IF NOT EXISTS sheet_id UUID REFERENCES work_sheets(id) ON DELETE CASCADE;
+
+    ALTER TABLE work_entries
+      ADD COLUMN IF NOT EXISTS work_type TEXT NOT NULL DEFAULT '';
 
     ALTER TABLE work_entries
       ADD COLUMN IF NOT EXISTS image_item TEXT NOT NULL DEFAULT '';
@@ -242,6 +246,8 @@ export async function ensureSchema(): Promise<void> {
       CREATE EXTENSION IF NOT EXISTS pg_trgm;
       CREATE INDEX IF NOT EXISTS idx_work_entries_description_trgm
         ON work_entries USING gin (description gin_trgm_ops);
+      CREATE INDEX IF NOT EXISTS idx_work_entries_work_type_trgm
+        ON work_entries USING gin (work_type gin_trgm_ops);
       CREATE INDEX IF NOT EXISTS idx_work_entries_image_item_trgm
         ON work_entries USING gin (image_item gin_trgm_ops);
       CREATE INDEX IF NOT EXISTS idx_work_sheets_name_trgm
@@ -366,6 +372,7 @@ function mapWorkRow(row: Record<string, unknown>): WorkEntry {
     sheetId: row.sheet_id ? String(row.sheet_id) : null,
     employeeName: row.employee_name ? String(row.employee_name) : undefined,
     description: String(row.description ?? ''),
+    workType: String(row.work_type ?? ''),
     imageItem: String(row.image_item ?? ''),
     imageQty: Number(row.image_qty ?? 0),
     rate: Number(row.rate ?? 0),
@@ -1641,7 +1648,7 @@ export async function listWorkEntries(input: {
     if (trimmedSearch) {
       params.push(`%${trimmedSearch}%`);
       conditions.push(
-        `(w.description ILIKE $${params.length} OR w.image_item ILIKE $${params.length} OR u.name ILIKE $${params.length})`
+        `(w.description ILIKE $${params.length} OR w.work_type ILIKE $${params.length} OR w.image_item ILIKE $${params.length} OR u.name ILIKE $${params.length})`
       );
     }
 
@@ -1671,6 +1678,7 @@ export async function listWorkEntries(input: {
         w.sheet_id,
         u.name AS employee_name,
         w.description,
+        w.work_type,
         w.image_item,
         w.image_qty,
         w.rate,
@@ -1712,7 +1720,7 @@ export async function listWorkEntries(input: {
     let pageQuery = sb
       .from('work_entries')
       .select(
-        'id, employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date, created_at, updated_at'
+        'id, employee_id, sheet_id, description, work_type, image_item, image_qty, rate, total, work_date, created_at, updated_at'
       )
       .order('work_date', { ascending: true })
       .order('created_at', { ascending: true })
@@ -1735,7 +1743,7 @@ export async function listWorkEntries(input: {
         .lte('work_date', input.dateFilter.endDate);
     }
     if (safeSearch) {
-      const orExpr = `description.ilike.%${safeSearch}%,image_item.ilike.%${safeSearch}%`;
+      const orExpr = `description.ilike.%${safeSearch}%,work_type.ilike.%${safeSearch}%,image_item.ilike.%${safeSearch}%`;
       summaryQuery = summaryQuery.or(orExpr);
       pageQuery = pageQuery.or(orExpr);
     }
@@ -1774,6 +1782,7 @@ export async function createWorkEntry(input: {
   employeeId: string;
   sheetId: string;
   description: string;
+  workType: string;
   imageItem: string;
   imageQty: number;
   rate: number;
@@ -1785,13 +1794,14 @@ export async function createWorkEntry(input: {
   if (mode === 'postgres') {
     await ensureSchema();
     const res = await getPool().query(
-      `INSERT INTO work_entries (employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::date)
-       RETURNING id, employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date, created_at, updated_at`,
+      `INSERT INTO work_entries (employee_id, sheet_id, description, work_type, image_item, image_qty, rate, total, work_date)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::date)
+       RETURNING id, employee_id, sheet_id, description, work_type, image_item, image_qty, rate, total, work_date, created_at, updated_at`,
       [
         input.employeeId,
         input.sheetId,
         input.description,
+        input.workType,
         input.imageItem,
         input.imageQty,
         input.rate,
@@ -1810,13 +1820,14 @@ export async function createWorkEntry(input: {
         employee_id: input.employeeId,
         sheet_id: input.sheetId,
         description: input.description,
+        work_type: input.workType,
         image_item: input.imageItem,
         image_qty: input.imageQty,
         rate: input.rate,
         total,
         work_date: input.workDate,
       })
-      .select('id, employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date, created_at, updated_at')
+      .select('id, employee_id, sheet_id, description, work_type, image_item, image_qty, rate, total, work_date, created_at, updated_at')
       .single();
     if (error) throw new Error(error.message);
     invalidateDataCaches();
@@ -1831,6 +1842,7 @@ export async function updateWorkEntry(input: {
   requesterId: string;
   isAdmin: boolean;
   description: string;
+  workType: string;
   imageItem: string;
   imageQty: number;
   rate: number;
@@ -1843,6 +1855,7 @@ export async function updateWorkEntry(input: {
     await ensureSchema();
     const params: unknown[] = [
       input.description,
+      input.workType,
       input.imageItem,
       input.imageQty,
       input.rate,
@@ -1853,20 +1866,21 @@ export async function updateWorkEntry(input: {
     let ownerClause = '';
     if (!input.isAdmin) {
       params.push(input.requesterId);
-      ownerClause = ` AND employee_id = $8`;
+      ownerClause = ` AND employee_id = $9`;
     }
 
     const res = await getPool().query(
       `UPDATE work_entries
        SET description = $1,
-           image_item = $2,
-           image_qty = $3,
-           rate = $4,
-           total = $5,
-           work_date = $6::date,
+           work_type = $2,
+           image_item = $3,
+           image_qty = $4,
+           rate = $5,
+           total = $6,
+           work_date = $7::date,
            updated_at = NOW()
-       WHERE id = $7${ownerClause}
-       RETURNING id, employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date, created_at, updated_at`,
+       WHERE id = $8${ownerClause}
+       RETURNING id, employee_id, sheet_id, description, work_type, image_item, image_qty, rate, total, work_date, created_at, updated_at`,
       params
     );
     if (!res.rows[0]) return null;
@@ -1879,6 +1893,7 @@ export async function updateWorkEntry(input: {
       .from('work_entries')
       .update({
         description: input.description,
+        work_type: input.workType,
         image_item: input.imageItem,
         image_qty: input.imageQty,
         rate: input.rate,
@@ -1893,7 +1908,7 @@ export async function updateWorkEntry(input: {
     }
 
     const { data, error } = await q
-      .select('id, employee_id, sheet_id, description, image_item, image_qty, rate, total, work_date, created_at, updated_at')
+      .select('id, employee_id, sheet_id, description, work_type, image_item, image_qty, rate, total, work_date, created_at, updated_at')
       .maybeSingle();
     if (error) throw new Error(error.message);
     if (!data) return null;

@@ -52,6 +52,7 @@ export interface WorkEntry {
   sheetId: string | null;
   employeeName?: string;
   description: string;
+  workType: string;
   imageItem: string;
   imageQty: number;
   rate: number;

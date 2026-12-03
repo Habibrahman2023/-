@@ -191,6 +191,7 @@ function parsePagination(
 function validateWorkPayload(body: Record<string, unknown>): {
   ok: true;
   description: string;
+  workType: string;
   imageItem: string;
   imageQty: number;
   rate: number;
@@ -201,6 +202,8 @@ function validateWorkPayload(body: Record<string, unknown>): {
 } {
   const description =
     typeof body.description === 'string' ? body.description.trim().slice(0, 500) : '';
+  const workType =
+    typeof body.workType === 'string' ? body.workType.trim().slice(0, 200) : '';
   const imageItem =
     typeof body.imageItem === 'string' ? body.imageItem.trim().slice(0, 200) : '';
   const rawQty = Number(body.imageQty);
@@ -232,6 +235,7 @@ function validateWorkPayload(body: Record<string, unknown>): {
   return {
     ok: true,
     description,
+    workType,
     imageItem,
     imageQty: rawQty,
     rate: Number(rawRate.toFixed(2)),
@@ -933,6 +937,7 @@ async function startServer(): Promise<void> {
         employeeId: sheet.employeeId,
         sheetId: sheet.id,
         description: validated.description,
+        workType: validated.workType,
         imageItem: validated.imageItem,
         imageQty: validated.imageQty,
         rate: validated.rate,
@@ -965,6 +970,7 @@ async function startServer(): Promise<void> {
         requesterId: req.user!.id,
         isAdmin: req.user!.role === 'admin',
         description: validated.description,
+        workType: validated.workType,
         imageItem: validated.imageItem,
         imageQty: validated.imageQty,
         rate: validated.rate,

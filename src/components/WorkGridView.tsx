@@ -37,6 +37,7 @@ interface GridRow {
   localKey: string;
   id: string | null;
   description: string;
+  workType: string;
   imageItem: string;
   imageQty: string;
   rate: string;
@@ -65,6 +66,7 @@ function toGridRow(entry: WorkEntry): GridRow {
     localKey: entry.id,
     id: entry.id,
     description: entry.description,
+    workType: entry.workType || '',
     imageItem: entry.imageItem || '',
     imageQty: String(entry.imageQty),
     rate: String(entry.rate),
@@ -658,6 +660,7 @@ export function WorkGridView({
         localKey: newKey,
         id: null,
         description: '',
+        workType: '',
         imageItem: '',
         imageQty: '',
         rate: '',
@@ -671,7 +674,7 @@ export function WorkGridView({
 
   function updateField(
     localKey: string,
-    field: 'description' | 'imageItem' | 'imageQty' | 'rate' | 'workDate',
+    field: 'description' | 'workType' | 'imageItem' | 'imageQty' | 'rate' | 'workDate',
     value: string
   ) {
     setRows((prev) =>
@@ -690,6 +693,7 @@ export function WorkGridView({
     if (!activeSheetId) return false;
     const { qty, rate } = parseRowNumbers(row);
     const trimmedDesc = row.description.trim();
+    const trimmedWorkType = row.workType.trim();
     const trimmedItem = row.imageItem.trim();
     if (!trimmedDesc) {
       onNotify(
@@ -709,6 +713,7 @@ export function WorkGridView({
       if (row.id) {
         const res = await api.updateWorkEntry(token, row.id, {
           description: trimmedDesc,
+          workType: trimmedWorkType,
           imageItem: trimmedItem,
           imageQty: qty,
           rate,
@@ -740,6 +745,7 @@ export function WorkGridView({
         const res = await api.createWorkEntry(token, {
           sheetId: activeSheetId,
           description: trimmedDesc,
+          workType: trimmedWorkType,
           imageItem: trimmedItem,
           imageQty: qty,
           rate,
@@ -856,6 +862,7 @@ export function WorkGridView({
       'SL',
       'Date',
       'Work Description',
+      'Work Type',
       'Image Item',
       'Image Qty',
       'Rate (BDT)',
@@ -869,6 +876,7 @@ export function WorkGridView({
           String(index + 1),
           escapeCsvCell(row.workDate),
           escapeCsvCell(row.description),
+          escapeCsvCell(row.workType),
           escapeCsvCell(row.imageItem),
           String(qty),
           String(rate),
@@ -1078,7 +1086,11 @@ export function WorkGridView({
                     filteredSheets.map((sheet, idx) => (
                       <tr
                         key={sheet.id}
-                        className="hover:bg-slate-50/80 dark:hover:bg-slate-800/50 transition-colors"
+                        className={`transition-colors hover:bg-indigo-50/45 dark:hover:bg-slate-800/65 ${
+                          idx % 2 === 1
+                            ? 'bg-slate-100/75 dark:bg-[#192338]/80'
+                            : 'bg-white dark:bg-[#131B2E]'
+                        }`}
                       >
                         <td className="py-3.5 px-4 text-center font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums border-r border-slate-200/70 dark:border-slate-800">
                           {idx + 1}
@@ -1461,8 +1473,8 @@ export function WorkGridView({
                 value={entrySearch}
                 onChange={(e) => setEntrySearch(e.target.value)}
                 placeholder={bi(
-                  'কাজের বিবরণ, ইমেজ আইটেম বা তারিখ খুঁজুন...',
-                  'Search description, image item, or date...'
+                  'কাজের বিবরণ, কাজের টাইপ, ইমেজ আইটেম বা তারিখ খুঁজুন...',
+                  'Search description, work type, image item, or date...'
                 )}
                 className="w-full h-10 pl-10 pr-4 rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131B2E] text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-[#5B52E5]/20 focus:border-[#5B52E5]"
               />
@@ -1488,10 +1500,13 @@ export function WorkGridView({
                     <th className="py-2.5 px-3 w-44 border-r border-slate-200 dark:border-slate-700">
                       {bi('তারিখ', 'Date')}
                     </th>
-                    <th className="py-2.5 px-3 min-w-[260px] border-r border-slate-200 dark:border-slate-700">
+                    <th className="py-2.5 px-3 min-w-[240px] border-r border-slate-200 dark:border-slate-700">
                       {bi('কোথায় কাজ / কাজের বিবরণ', 'Work Description')}
                     </th>
-                    <th className="py-2.5 px-3 min-w-[180px] border-r border-slate-200 dark:border-slate-700">
+                    <th className="py-2.5 px-3 min-w-[170px] border-r border-slate-200 dark:border-slate-700">
+                      {bi('কাজের টাইপ', 'Work Type')}
+                    </th>
+                    <th className="py-2.5 px-3 min-w-[170px] border-r border-slate-200 dark:border-slate-700">
                       {bi('ইমেজ আইটেম', 'Image Item')}
                     </th>
                     <th className="py-2.5 px-3 w-32 text-right border-r border-slate-200 dark:border-slate-700">
@@ -1512,14 +1527,14 @@ export function WorkGridView({
                   {entriesLoading ? (
                     [1, 2, 3, 4].map((idx) => (
                       <tr key={idx}>
-                        <td colSpan={8} className="p-3">
+                        <td colSpan={9} className="p-3">
                           <div className="h-6 rounded bg-slate-100 dark:bg-slate-800 animate-pulse" />
                         </td>
                       </tr>
                     ))
                   ) : filteredRows.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-12 px-6 text-center">
+                      <td colSpan={9} className="py-12 px-6 text-center">
                         <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
                           {entrySearch
                             ? bi(
@@ -1551,17 +1566,28 @@ export function WorkGridView({
                       const { total } = parseRowNumbers(row);
                       const isConfirmingDelete =
                         confirmDeleteKey === row.localKey;
+                      const isEvenRow = index % 2 === 1;
 
                       return (
                         <tr
                           key={row.localKey}
                           className={`group transition-colors ${
                             row.dirty
-                              ? 'bg-indigo-50/35 dark:bg-indigo-950/30'
-                              : 'hover:bg-slate-50/70 dark:hover:bg-slate-800/40'
+                              ? isEvenRow
+                                ? 'bg-indigo-100/70 dark:bg-indigo-950/60'
+                                : 'bg-indigo-50/35 dark:bg-indigo-950/25'
+                              : isEvenRow
+                                ? 'bg-slate-100/80 dark:bg-[#192338]/80 hover:bg-indigo-50/40 dark:hover:bg-slate-800/65'
+                                : 'bg-white dark:bg-[#131B2E] hover:bg-indigo-50/40 dark:hover:bg-slate-800/65'
                           }`}
                         >
-                          <td className="py-0 px-2 h-11 text-center font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums border-r border-slate-200 dark:border-slate-700 bg-slate-50/40 dark:bg-[#0F172A]/60 select-none">
+                          <td
+                            className={`py-0 px-2 h-11 text-center font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums border-r border-slate-200 dark:border-slate-700 select-none ${
+                              isEvenRow
+                                ? 'bg-slate-200/55 dark:bg-[#1E293B]/80'
+                                : 'bg-slate-50/70 dark:bg-[#0F172A]/60'
+                            }`}
+                          >
                             {index + 1}
                           </td>
 
@@ -1607,6 +1633,31 @@ export function WorkGridView({
                               placeholder={bi(
                                 'যেমন: ব্রাইডাল ফটো এডিটিং — ক্লায়েন্ট এ',
                                 'e.g. Bridal Photo Editing — Client A'
+                              )}
+                              className="w-full h-full px-3 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:bg-white dark:focus:bg-[#0F172A] focus:ring-2 focus:ring-inset focus:ring-[#5B52E5]"
+                            />
+                          </td>
+
+                          <td className="p-0 h-11 border-r border-slate-200 dark:border-slate-700">
+                            <input
+                              type="text"
+                              value={row.workType}
+                              onChange={(e) =>
+                                updateField(
+                                  row.localKey,
+                                  'workType',
+                                  e.target.value
+                                )
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') {
+                                  e.preventDefault();
+                                  void saveRow(row);
+                                }
+                              }}
+                              placeholder={bi(
+                                'যেমন: রিটাচ / কালার কারেকশন',
+                                'e.g. Retouch / Color Correction'
                               )}
                               className="w-full h-full px-3 bg-transparent text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:bg-white dark:focus:bg-[#0F172A] focus:ring-2 focus:ring-inset focus:ring-[#5B52E5]"
                             />
@@ -1681,7 +1732,13 @@ export function WorkGridView({
                             />
                           </td>
 
-                          <td className="py-0 px-3 h-11 text-right font-mono text-sm font-semibold tabular-nums text-slate-950 dark:text-white border-r border-slate-200 dark:border-slate-700 bg-slate-50/40 dark:bg-[#0F172A]/60 whitespace-nowrap">
+                          <td
+                            className={`py-0 px-3 h-11 text-right font-mono text-sm font-semibold tabular-nums text-slate-950 dark:text-white border-r border-slate-200 dark:border-slate-700 whitespace-nowrap ${
+                              isEvenRow
+                                ? 'bg-slate-200/45 dark:bg-[#1E293B]/65'
+                                : 'bg-slate-50/60 dark:bg-[#0F172A]/50'
+                            }`}
+                          >
                             {formatBdt(total)}
                           </td>
 
@@ -1752,7 +1809,7 @@ export function WorkGridView({
                   <tfoot>
                     <tr className="bg-[#F8FAFC] dark:bg-[#0F172A] border-t-2 border-slate-300 dark:border-slate-700 font-semibold text-sm text-slate-900 dark:text-white">
                       <td
-                        colSpan={4}
+                        colSpan={5}
                         className="py-3 px-4 border-r border-slate-200 dark:border-slate-700 text-right"
                       >
                         {bi('শিটের মোট', 'Sheet Total')}
