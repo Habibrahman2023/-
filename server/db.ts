@@ -42,25 +42,61 @@ export interface UserRecord extends AuthUser {
   passwordHash: string;
 }
 
-const DATABASE_URL = (
-  process.env.DATABASE_URL ||
-  process.env.SUPABASE_DB_URL ||
-  process.env.DIRECT_CONNECTION_STRING ||
-  process.env.POSTGRES_URL ||
-  ''
-).trim();
+function getDatabaseUrl(): string {
+  return (
+    process.env.DATABASE_URL ||
+    process.env.SUPABASE_DB_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.POSTGRES_URL_NON_POOLING ||
+    process.env.DIRECT_CONNECTION_STRING ||
+    ''
+  ).trim();
+}
 
-const SUPABASE_URL = (
-  process.env.SUPABASE_URL ||
-  process.env.NEXT_PUBLIC_SUPABASE_URL ||
-  ''
-).trim();
+function getSupabaseUrl(): string {
+  return (
+    process.env.SUPABASE_URL ||
+    process.env.NEXT_PUBLIC_SUPABASE_URL ||
+    process.env.VITE_SUPABASE_URL ||
+    ''
+  ).trim();
+}
 
-const SUPABASE_SERVICE_ROLE_KEY = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+function getSupabaseServiceRoleKey(): string {
+  return (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+}
+
+function hasSupabaseRestConfig(): boolean {
+  return Boolean(getSupabaseUrl() && getSupabaseServiceRoleKey());
+}
+
+function isNetworkOrIpv6Error(err: unknown): boolean {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  const msg = err instanceof Error ? err.message.toLowerCase() : '';
+  return (
+    code === 'ENOTFOUND' ||
+    code === 'ENETUNREACH' ||
+    code === 'EHOSTUNREACH' ||
+    code === 'ECONNREFUSED' ||
+    code === 'ETIMEDOUT' ||
+    code === 'EAI_AGAIN' ||
+    msg.includes('enotfound') ||
+    msg.includes('enetunreach') ||
+    msg.includes('ehostunreach') ||
+    msg.includes('timeout expired') ||
+    msg.includes('connection terminated unexpectedly')
+  );
+}
 
 let pgPool: Pool | null = null;
 let supabaseAdmin: SupabaseClient | null = null;
 let schemaInitialized = false;
+let schemaInitPromise: Promise<void> | null = null;
+let postgresUnreachableUntil = 0;
 
 // Bounded in-memory TTL cache to reduce repeated read pressure on Supabase Free Tier
 class TtlCache<T> {
@@ -117,24 +153,61 @@ function invalidateUserCache(userId?: string): void {
   }
 }
 
+function isSupabaseDirectIpv6Url(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    return /^db\.[a-z0-9-]+\.supabase\.co$/i.test(host);
+  } catch {
+    return false;
+  }
+}
+
 function getConnectionMode(): 'postgres' | 'supabase-rest' | 'unconfigured' {
-  if (DATABASE_URL) return 'postgres';
-  if (SUPABASE_URL && SUPABASE_SERVICE_ROLE_KEY) return 'supabase-rest';
+  const dbUrl = getDatabaseUrl();
+  const restReady = hasSupabaseRestConfig();
+
+  if (dbUrl) {
+    // Vercel serverless is IPv4-only; Supabase direct host (db.*.supabase.co) is IPv6-only.
+    // Prefer HTTPS Supabase REST immediately if configured instead of waiting for TCP timeout.
+    if (restReady && (Date.now() < postgresUnreachableUntil || (Boolean(process.env.VERCEL) && isSupabaseDirectIpv6Url(dbUrl)))) {
+      return 'supabase-rest';
+    }
+    return 'postgres';
+  }
+  if (restReady) return 'supabase-rest';
   return 'unconfigured';
+}
+
+function sanitizeConnectionStringForSsl(rawUrl: string, isLocal: boolean): string {
+  if (isLocal) return rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    // Strip sslmode query param so pg uses our explicit pool ssl config cleanly with Supabase Pooler / Render
+    parsed.searchParams.delete('sslmode');
+    return parsed.toString();
+  } catch {
+    return rawUrl;
+  }
 }
 
 function getPool(): Pool {
   if (!pgPool) {
+    const dbUrl = getDatabaseUrl();
     const isLocal =
-      DATABASE_URL.includes('localhost') || DATABASE_URL.includes('127.0.0.1');
+      dbUrl.includes('localhost') || dbUrl.includes('127.0.0.1');
+    const isServerless = Boolean(process.env.VERCEL);
     pgPool = new Pool({
-      connectionString: DATABASE_URL,
+      connectionString: sanitizeConnectionStringForSsl(dbUrl, isLocal),
       ssl: isLocal ? undefined : { rejectUnauthorized: false },
-      max: 5,
-      idleTimeoutMillis: 15000,
+      max: isServerless ? 2 : 5,
+      idleTimeoutMillis: isServerless ? 10000 : 15000,
       connectionTimeoutMillis: 8000,
       statement_timeout: 10000,
       allowExitOnIdle: true,
+    });
+    // Prevent unhandled idle-client termination errors from crashing persistent hosts (e.g. Render)
+    pgPool.on('error', () => {
+      // Pool automatically discards broken idle clients and opens a fresh one on next query
     });
   }
   return pgPool;
@@ -142,7 +215,7 @@ function getPool(): Pool {
 
 function getSupabase(): SupabaseClient {
   if (!supabaseAdmin) {
-    supabaseAdmin = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, {
+    supabaseAdmin = createClient(getSupabaseUrl(), getSupabaseServiceRoleKey(), {
       auth: { persistSession: false, autoRefreshToken: false },
     });
   }
@@ -153,9 +226,11 @@ export async function ensureSchema(): Promise<void> {
   const mode = getConnectionMode();
   if (mode !== 'postgres') return;
   if (schemaInitialized) return;
+  if (schemaInitPromise) return schemaInitPromise;
 
-  const pool = getPool();
-  await pool.query(`
+  schemaInitPromise = (async () => {
+    const pool = getPool();
+    await pool.query(`
     CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
     CREATE TABLE IF NOT EXISTS app_users (
@@ -284,6 +359,11 @@ export async function ensureSchema(): Promise<void> {
   }
 
   schemaInitialized = true;
+  })().finally(() => {
+    schemaInitPromise = null;
+  });
+
+  return schemaInitPromise;
 }
 
 export async function getDbStatus(): Promise<DbStatus> {
@@ -297,18 +377,7 @@ export async function getDbStatus(): Promise<DbStatus> {
     };
   }
 
-  try {
-    if (mode === 'postgres') {
-      await ensureSchema();
-      const adminCount = await countAdmins();
-      return {
-        configured: true,
-        connected: true,
-        mode: 'postgres',
-        hasAdmin: adminCount > 0,
-      };
-    }
-
+  const checkSupabaseRest = async (): Promise<DbStatus> => {
     const sb = getSupabase();
     const { count, error } = await sb
       .from('app_users')
@@ -331,6 +400,41 @@ export async function getDbStatus(): Promise<DbStatus> {
       mode: 'supabase-rest',
       hasAdmin: (count ?? 0) > 0,
     };
+  };
+
+  try {
+    if (mode === 'postgres') {
+      try {
+        await ensureSchema();
+        const adminCount = await countAdmins();
+        return {
+          configured: true,
+          connected: true,
+          mode: 'postgres',
+          hasAdmin: adminCount > 0,
+        };
+      } catch (pgErr) {
+        // On IPv4-only serverless hosts (Vercel/Render), Supabase Direct DB URL (IPv6) may fail;
+        // automatically fall back to Supabase HTTPS REST when SUPABASE_URL + SERVICE_ROLE_KEY are set.
+        if (hasSupabaseRestConfig() && isNetworkOrIpv6Error(pgErr)) {
+          postgresUnreachableUntil = Date.now() + 60_000;
+          return await checkSupabaseRest();
+        }
+        const rawMsg = pgErr instanceof Error ? pgErr.message : 'Database connection error';
+        const hint = isNetworkOrIpv6Error(pgErr)
+          ? ' (Vercel/Render-এ Supabase-এর Transaction Pooler URL [pooler.supabase.com:6543] ব্যবহার করুন)'
+          : '';
+        return {
+          configured: true,
+          connected: false,
+          mode: 'postgres',
+          hasAdmin: false,
+          error: `${rawMsg}${hint}`,
+        };
+      }
+    }
+
+    return await checkSupabaseRest();
   } catch (err) {
     return {
       configured: true,
