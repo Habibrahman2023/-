@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
+  CloudUpload,
   FileSpreadsheet,
   FileText,
   Home,
@@ -12,10 +13,12 @@ import {
   Sun,
   User,
   Users,
+  WifiOff,
   X,
 } from 'lucide-react';
 import { AuthGate } from './components/AuthGate.tsx';
 import { DashboardView } from './components/DashboardView.tsx';
+import { PWAInstallButton } from './components/PWAInstallButton.tsx';
 import { StaffSection } from './components/StaffSection.tsx';
 import { WorkGridView } from './components/WorkGridView.tsx';
 import { api, ApiError } from './lib/api.ts';
@@ -25,6 +28,22 @@ import {
   LanguageToggle,
   useLanguage,
 } from './lib/i18n.tsx';
+import {
+  buildFilterCacheKey,
+  clearOfflineDataForUser,
+  countPendingOps,
+  isNetworkError,
+  loadDashboardCache,
+  loadPendingOps,
+  loadSheetDrafts,
+  loadStaffCache,
+  OFFLINE_QUEUE_EVENT,
+  removePendingOp,
+  saveDashboardCache,
+  saveSheetDrafts,
+  saveStaffCache,
+} from './lib/offline.ts';
+import { useOnlineStatus } from './lib/usePWA.ts';
 import type {
   AuthUser,
   DashboardData,
@@ -69,11 +88,32 @@ function AppShell() {
   const [refreshTrigger, setRefreshTrigger] = useState(0);
   const [globalRefreshing, setGlobalRefreshing] = useState(false);
 
+  const isOnline = useOnlineStatus();
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
+  const [syncingOffline, setSyncingOffline] = useState(false);
+  const syncingOfflineRef = useRef(false);
+  const wasOfflineRef = useRef(!isOnline);
+
   const [toast, setToast] = useState<string | null>(null);
 
   const notify = useCallback((message: string) => {
     setToast(message);
   }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setPendingSyncCount(0);
+      return;
+    }
+    const updateCount = () => setPendingSyncCount(countPendingOps(user.id));
+    updateCount();
+    window.addEventListener(OFFLINE_QUEUE_EVENT, updateCount);
+    window.addEventListener('storage', updateCount);
+    return () => {
+      window.removeEventListener(OFFLINE_QUEUE_EVENT, updateCount);
+      window.removeEventListener('storage', updateCount);
+    };
+  }, [user?.id]);
 
   useEffect(() => {
     if (!toast) return;
@@ -145,6 +185,21 @@ function AppShell() {
       const controller = new AbortController();
       dashboardAbortRef.current = controller;
 
+      const cacheKey = buildFilterCacheKey([
+        range,
+        filter.startDate,
+        filter.endDate,
+      ]);
+
+      if (!navigator.onLine && user?.id) {
+        const cached = loadDashboardCache(user.id, cacheKey);
+        if (cached) {
+          setDashboardData(cached.data);
+        }
+        setDashboardLoading(false);
+        return;
+      }
+
       setDashboardLoading(true);
       try {
         const data = await api.getDashboard(
@@ -159,6 +214,9 @@ function AppShell() {
         );
         if (!controller.signal.aborted) {
           setDashboardData(data);
+          if (user?.id) {
+            saveDashboardCache(user.id, cacheKey, data);
+          }
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -167,6 +225,18 @@ function AppShell() {
         if (err instanceof ApiError && err.status === 401) {
           setToken(null);
           setUser(null);
+        } else if (isNetworkError(err) && user?.id) {
+          const cached = loadDashboardCache(user.id, cacheKey);
+          if (cached) {
+            setDashboardData(cached.data);
+          } else {
+            notify(
+              bi(
+                'অফলাইন — ড্যাশবোর্ডের কোনো সংরক্ষিত কপি পাওয়া যায়নি।',
+                'Offline — no saved dashboard snapshot found.'
+              )
+            );
+          }
         } else {
           notify(
             err instanceof ApiError
@@ -183,7 +253,7 @@ function AppShell() {
         }
       }
     },
-    [notify, bi]
+    [notify, bi, user?.id]
   );
 
   const loadStaff = useCallback(
@@ -195,6 +265,18 @@ function AppShell() {
       staffAbortRef.current?.abort();
       const controller = new AbortController();
       staffAbortRef.current = controller;
+
+      const cacheKey = buildFilterCacheKey([filter.startDate, filter.endDate]);
+
+      if (!navigator.onLine && user?.id) {
+        const cached = loadStaffCache(user.id, cacheKey);
+        if (cached) {
+          setStaffList(cached.data);
+          staffLoadedOnceRef.current = true;
+        }
+        setStaffLoading(false);
+        return;
+      }
 
       setStaffLoading(true);
       try {
@@ -210,6 +292,9 @@ function AppShell() {
         if (!controller.signal.aborted) {
           setStaffList(res.staff);
           staffLoadedOnceRef.current = true;
+          if (user?.id) {
+            saveStaffCache(user.id, cacheKey, res.staff);
+          }
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
@@ -218,6 +303,19 @@ function AppShell() {
         if (err instanceof ApiError && err.status === 401) {
           setToken(null);
           setUser(null);
+        } else if (isNetworkError(err) && user?.id) {
+          const cached = loadStaffCache(user.id, cacheKey);
+          if (cached) {
+            setStaffList(cached.data);
+            staffLoadedOnceRef.current = true;
+          } else {
+            notify(
+              bi(
+                'অফলাইন — কর্মচারী তালিকার সংরক্ষিত কপি পাওয়া যায়নি।',
+                'Offline — no saved staff snapshot found.'
+              )
+            );
+          }
         } else {
           notify(
             err instanceof ApiError
@@ -234,8 +332,135 @@ function AppShell() {
         }
       }
     },
-    [notify, bi]
+    [notify, bi, user?.id]
   );
+
+  const syncPendingWorkOps = useCallback(async () => {
+    if (!token || !user?.id || !navigator.onLine || syncingOfflineRef.current) {
+      return;
+    }
+    const queue = loadPendingOps(user.id);
+    if (queue.length === 0) return;
+
+    syncingOfflineRef.current = true;
+    setSyncingOffline(true);
+
+    let synced = 0;
+    let failedCount = 0;
+
+    try {
+      for (const op of queue) {
+        try {
+          if (op.type === 'create') {
+            await api.createWorkEntry(token, op.payload);
+          } else if (op.type === 'update') {
+            await api.updateWorkEntry(token, op.entryId, op.payload);
+          } else {
+            await api.deleteWorkEntry(token, op.entryId);
+          }
+          removePendingOp(user.id, op.opId);
+          const remainingDrafts = loadSheetDrafts(user.id, op.sheetId).filter(
+            (d) => d.localKey !== op.localKey
+          );
+          saveSheetDrafts(user.id, op.sheetId, remainingDrafts);
+          synced += 1;
+        } catch (err) {
+          if (err instanceof ApiError && err.status === 401) {
+            setToken(null);
+            setUser(null);
+            return;
+          }
+          if (
+            err instanceof ApiError &&
+            err.status === 404 &&
+            op.type === 'delete'
+          ) {
+            removePendingOp(user.id, op.opId);
+            continue;
+          }
+          if (isNetworkError(err)) {
+            break;
+          }
+          failedCount += 1;
+        }
+      }
+
+      if (synced > 0) {
+        setRefreshTrigger((prev) => prev + 1);
+        if (activeTab === 'dashboard') {
+          void loadDashboard(token, dashboardRange, dashboardFilter, {
+            fresh: true,
+          });
+        } else if (activeTab === 'staff') {
+          void loadStaff(token, dashboardFilter, { fresh: true });
+        }
+        notify(
+          bi(
+            `অফলাইনে সেভ করা ${synced}টি পরিবর্তন সফলভাবে সিঙ্ক হয়েছে।`,
+            `Synced ${synced} offline change${synced > 1 ? 's' : ''} successfully.`
+          )
+        );
+      } else if (failedCount > 0) {
+        notify(
+          bi(
+            'কিছু অফলাইন পরিবর্তন সিঙ্ক করা যায়নি। আবার চেষ্টা করুন।',
+            'Some offline changes could not be synced. Please retry.'
+          )
+        );
+      }
+    } finally {
+      syncingOfflineRef.current = false;
+      setSyncingOffline(false);
+      setPendingSyncCount(countPendingOps(user.id));
+    }
+  }, [
+    token,
+    user?.id,
+    activeTab,
+    dashboardRange,
+    dashboardFilter,
+    loadDashboard,
+    loadStaff,
+    notify,
+    bi,
+  ]);
+
+  // Auto-sync queued offline changes and refresh data as soon as connectivity returns
+  useEffect(() => {
+    if (!isOnline) {
+      wasOfflineRef.current = true;
+      return;
+    }
+
+    if (token && user?.id && pendingSyncCount > 0) {
+      void syncPendingWorkOps();
+    } else if (wasOfflineRef.current && token && user?.id) {
+      setRefreshTrigger((prev) => prev + 1);
+      if (activeTab === 'dashboard') {
+        void loadDashboard(token, dashboardRange, dashboardFilter, {
+          fresh: true,
+        });
+      } else if (activeTab === 'staff') {
+        void loadStaff(token, dashboardFilter, { fresh: true });
+      }
+      notify(bi('ইন্টারনেট সংযোগ ফিরে এসেছে।', 'Back online.'));
+    }
+
+    wasOfflineRef.current = false;
+  }, [
+    isOnline,
+    token,
+    user?.id,
+    pendingSyncCount,
+    activeTab,
+    dashboardRange,
+    dashboardFilter,
+    syncPendingWorkOps,
+    loadDashboard,
+    loadStaff,
+    notify,
+    bi,
+  ]);
 
   // Active-tab lazy load + debounce for Dashboard (avoids firing DB queries while on other tabs)
   useEffect(() => {
@@ -278,12 +503,17 @@ function AppShell() {
 
   function handleLogout() {
     const currentToken = token;
+    const currentUserId = user?.id;
     void api.logout(currentToken).catch(() => {});
+    if (currentUserId) {
+      clearOfflineDataForUser(currentUserId);
+    }
     dashboardAbortRef.current?.abort();
     staffAbortRef.current?.abort();
     staffLoadedOnceRef.current = false;
     setToken(null);
     setUser(null);
+    setPendingSyncCount(0);
     setDashboardData(null);
     setDashboardFilter({ preset: 'all' });
     setStaffList([]);
@@ -304,8 +534,20 @@ function AppShell() {
 
   async function handleGlobalRefresh() {
     if (!token || globalRefreshing) return;
+    if (!isOnline) {
+      notify(
+        bi(
+          'আপনি এখন অফলাইনে আছেন। সংরক্ষিত ডাটা দেখানো হচ্ছে।',
+          'You are offline. Showing saved data.'
+        )
+      );
+      return;
+    }
     setGlobalRefreshing(true);
     try {
+      if (pendingSyncCount > 0) {
+        await syncPendingWorkOps();
+      }
       if (activeTab === 'dashboard') {
         await loadDashboard(token, dashboardRange, dashboardFilter, { fresh: true });
       } else if (activeTab === 'staff') {
@@ -334,12 +576,25 @@ function AppShell() {
 
   if (!token || !user) {
     return (
-      <AuthGate
-        dbStatus={dbStatus}
-        statusLoading={statusLoading}
-        onRefreshStatus={() => void loadDbStatus()}
-        onAuthenticated={handleAuthenticated}
-      />
+      <>
+        <AuthGate
+          dbStatus={dbStatus}
+          statusLoading={statusLoading}
+          onRefreshStatus={() => void loadDbStatus()}
+          onAuthenticated={handleAuthenticated}
+        />
+        {!isOnline && (
+          <div className="fixed bottom-4 left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-medium text-white shadow-lg">
+            <WifiOff className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {bi(
+                'অফলাইন মোড — ইন্টারনেট সংযোগ নেই',
+                'Offline Mode — No internet connection'
+              )}
+            </span>
+          </div>
+        )}
+      </>
     );
   }
 
@@ -566,7 +821,9 @@ function AppShell() {
             </span>
           </div>
 
-          <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <PWAInstallButton />
+
             <button
               type="button"
               onClick={() => void handleGlobalRefresh()}
@@ -581,7 +838,9 @@ function AppShell() {
                     : ''
                 }`}
               />
-              <span>{bi('ডাটা আপডেট', 'Data Update')}</span>
+              <span className="hidden sm:inline">
+                {bi('ডাটা আপডেট', 'Data Update')}
+              </span>
             </button>
 
             <LanguageToggle />
@@ -603,6 +862,58 @@ function AppShell() {
             </div>
           </div>
         </header>
+
+        {/* Contextual Offline / Pending Sync Banner */}
+        {(!isOnline || pendingSyncCount > 0) && (
+          <div
+            className={`px-4 sm:px-6 py-2 text-xs font-medium border-b flex flex-wrap items-center justify-between gap-2 ${
+              !isOnline
+                ? 'bg-amber-50 dark:bg-amber-950/50 border-amber-200 dark:border-amber-800/70 text-amber-900 dark:text-amber-200'
+                : 'bg-indigo-50 dark:bg-indigo-950/50 border-indigo-200 dark:border-indigo-800/70 text-indigo-900 dark:text-indigo-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              {!isOnline ? (
+                <WifiOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+              ) : (
+                <CloudUpload className="w-4 h-4 text-[#5B52E5] dark:text-[#60A5FA] shrink-0" />
+              )}
+              <span>
+                {!isOnline
+                  ? pendingSyncCount > 0
+                    ? bi(
+                        `অফলাইন মোড — সংরক্ষিত ডাটা দেখানো হচ্ছে। ${pendingSyncCount}টি পরিবর্তন ব্রাউজারে সেভ আছে, নেট ফিরলে অটো সিঙ্ক হবে।`,
+                        `Offline mode — showing saved data. ${pendingSyncCount} change(s) saved locally and will auto-sync when online.`
+                      )
+                    : bi(
+                        'অফলাইন মোড — সংরক্ষিত ডাটা দেখানো হচ্ছে। কাজের শিটে এডিট করলে ব্রাউজারে সেভ থাকবে এবং নেট ফিরলে সিঙ্ক হবে।',
+                        'Offline mode — showing saved data. Work sheet edits are saved locally and sync automatically when online.'
+                      )
+                  : bi(
+                      `অফলাইনে সেভ করা ${pendingSyncCount}টি পরিবর্তন সিঙ্ক করার জন্য অপেক্ষমাণ।`,
+                      `${pendingSyncCount} offline change(s) waiting to sync.`
+                    )}
+              </span>
+            </div>
+            {isOnline && pendingSyncCount > 0 && (
+              <button
+                type="button"
+                disabled={syncingOffline}
+                onClick={() => void syncPendingWorkOps()}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-[#5B52E5] hover:bg-[#4B42D1] text-white text-xs font-semibold transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {syncingOffline ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <CloudUpload className="w-3.5 h-3.5" />
+                )}
+                {syncingOffline
+                  ? bi('সিঙ্ক হচ্ছে...', 'Syncing...')
+                  : bi('এখন সিঙ্ক করুন', 'Sync Now')}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Active View Viewport */}
         <main
@@ -661,6 +972,10 @@ function AppShell() {
               filter={dashboardFilter}
               onChangeFilter={(nextFilter) => setDashboardFilter(nextFilter)}
               refreshTrigger={refreshTrigger}
+              isOnline={isOnline}
+              pendingSyncCount={pendingSyncCount}
+              syncingOffline={syncingOffline}
+              onSyncPending={syncPendingWorkOps}
               onSelectEmployeeId={(id) => setSelectedEmployeeId(id)}
               onBackToStaff={() => setActiveTab('staff')}
               onDataChanged={handleDataChanged}

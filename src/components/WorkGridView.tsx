@@ -3,6 +3,8 @@ import {
   AlertCircle,
   ArrowLeft,
   Check,
+  CloudOff,
+  CloudUpload,
   Download,
   FolderOpen,
   FolderPlus,
@@ -24,6 +26,20 @@ import {
 } from '../lib/format.ts';
 import { DateFilterBar } from './DateFilterBar.tsx';
 import { useLanguage } from '../lib/i18n.tsx';
+import {
+  buildFilterCacheKey,
+  enqueuePendingOp,
+  getPendingOpsForSheet,
+  isNetworkError,
+  loadEntriesCache,
+  loadSheetDrafts,
+  loadSheetsCache,
+  removePendingOpByLocalKey,
+  saveEntriesCache,
+  saveSheetDrafts,
+  saveSheetsCache,
+  type SheetDraftRow,
+} from '../lib/offline.ts';
 import type {
   AuthUser,
   DashboardFilter,
@@ -45,6 +61,7 @@ interface GridRow {
   dirty: boolean;
   saving: boolean;
   savedFlash: boolean;
+  pendingOffline?: boolean;
 }
 
 interface WorkGridViewProps {
@@ -55,6 +72,10 @@ interface WorkGridViewProps {
   filter: DashboardFilter;
   onChangeFilter: (filter: DashboardFilter) => void;
   refreshTrigger?: number;
+  isOnline?: boolean;
+  pendingSyncCount?: number;
+  syncingOffline?: boolean;
+  onSyncPending?: () => Promise<void>;
   onSelectEmployeeId: (id: string | null) => void;
   onBackToStaff: () => void;
   onDataChanged: () => void;
@@ -95,6 +116,105 @@ function escapeCsvCell(value: string): string {
   return safePrefix;
 }
 
+function mergeServerEntriesWithOffline(
+  serverEntries: WorkEntry[],
+  userId: string,
+  sheetId: string
+): GridRow[] {
+  const pendingOps = getPendingOpsForSheet(userId, sheetId);
+  const drafts = loadSheetDrafts(userId, sheetId);
+
+  const deletedIds = new Set(
+    pendingOps.filter((o) => o.type === 'delete').map((o) => o.entryId)
+  );
+  const updatedById = new Map(
+    pendingOps
+      .filter((o) => o.type === 'update')
+      .map((o) => [o.entryId, o] as const)
+  );
+
+  const merged: GridRow[] = [];
+  for (const entry of serverEntries) {
+    if (deletedIds.has(entry.id)) continue;
+    const baseRow = toGridRow(entry);
+    const pendingUpdate = updatedById.get(entry.id);
+    if (pendingUpdate) {
+      merged.push({
+        ...baseRow,
+        description: pendingUpdate.payload.description,
+        workType: pendingUpdate.payload.workType,
+        imageItem: pendingUpdate.payload.imageItem,
+        imageQty: String(pendingUpdate.payload.imageQty),
+        rate: String(pendingUpdate.payload.rate),
+        workDate: pendingUpdate.payload.workDate,
+        dirty: false,
+        pendingOffline: true,
+      });
+    } else {
+      merged.push(baseRow);
+    }
+  }
+
+  // Append offline-created rows queued for sync
+  const seenLocalKeys = new Set(merged.map((r) => r.localKey));
+  for (const op of pendingOps) {
+    if (op.type === 'create' && !seenLocalKeys.has(op.localKey)) {
+      seenLocalKeys.add(op.localKey);
+      merged.push({
+        localKey: op.localKey,
+        id: null,
+        description: op.payload.description,
+        workType: op.payload.workType,
+        imageItem: op.payload.imageItem,
+        imageQty: String(op.payload.imageQty),
+        rate: String(op.payload.rate),
+        workDate: op.payload.workDate,
+        dirty: false,
+        saving: false,
+        savedFlash: false,
+        pendingOffline: true,
+      });
+    }
+  }
+
+  // Re-apply unsaved browser drafts (typed but not clicked Save before refresh)
+  for (const draft of drafts) {
+    if (draft.id) {
+      const idx = merged.findIndex((r) => r.id === draft.id);
+      if (idx >= 0) {
+        merged[idx] = {
+          ...merged[idx],
+          description: draft.description,
+          workType: draft.workType,
+          imageItem: draft.imageItem,
+          imageQty: draft.imageQty,
+          rate: draft.rate,
+          workDate: draft.workDate,
+          dirty: true,
+        };
+      }
+    } else if (!seenLocalKeys.has(draft.localKey)) {
+      seenLocalKeys.add(draft.localKey);
+      merged.push({
+        localKey: draft.localKey,
+        id: null,
+        description: draft.description,
+        workType: draft.workType,
+        imageItem: draft.imageItem,
+        imageQty: draft.imageQty,
+        rate: draft.rate,
+        workDate: draft.workDate,
+        dirty: true,
+        saving: false,
+        savedFlash: false,
+        pendingOffline: draft.pendingOffline,
+      });
+    }
+  }
+
+  return merged;
+}
+
 const SHEETS_PAGE_SIZE = 50;
 const ENTRIES_PAGE_SIZE = 100;
 
@@ -106,6 +226,10 @@ export function WorkGridView({
   filter,
   onChangeFilter,
   refreshTrigger = 0,
+  isOnline = true,
+  pendingSyncCount = 0,
+  syncingOffline = false,
+  onSyncPending,
   onSelectEmployeeId,
   onBackToStaff,
   onDataChanged,
@@ -195,6 +319,24 @@ export function WorkGridView({
       const controller = new AbortController();
       sheetsAbortRef.current = controller;
 
+      const cacheKey = buildFilterCacheKey([
+        isAdmin ? effectiveEmployeeId : user.id,
+        filter.startDate,
+        filter.endDate,
+        sheetSearch.trim(),
+      ]);
+
+      if (!navigator.onLine && !isAppend) {
+        const cached = loadSheetsCache(user.id, cacheKey);
+        if (cached) {
+          setSheets(cached.data.sheets);
+          setSheetsTotalCount(cached.data.totalCount);
+          setSheetsHasMore(cached.data.hasMore);
+        }
+        setSheetsLoading(false);
+        return;
+      }
+
       if (isAppend) {
         setLoadingMoreSheets(true);
       } else {
@@ -229,10 +371,22 @@ export function WorkGridView({
           });
           setSheetsTotalCount(res.totalCount);
           setSheetsHasMore(res.hasMore);
+          if (!isAppend) {
+            saveSheetsCache(user.id, cacheKey, res);
+          }
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
+        }
+        if (isNetworkError(err) && !isAppend) {
+          const cached = loadSheetsCache(user.id, cacheKey);
+          if (cached) {
+            setSheets(cached.data.sheets);
+            setSheetsTotalCount(cached.data.totalCount);
+            setSheetsHasMore(cached.data.hasMore);
+            return;
+          }
         }
         onNotify(
           err instanceof ApiError
@@ -254,6 +408,7 @@ export function WorkGridView({
     },
     [
       token,
+      user.id,
       isAdmin,
       effectiveEmployeeId,
       filter.startDate,
@@ -307,6 +462,50 @@ export function WorkGridView({
       const controller = new AbortController();
       entriesAbortRef.current = controller;
 
+      const cacheKey = buildFilterCacheKey([
+        isAdmin ? effectiveEmployeeId : user.id,
+        activeSheetId,
+        filter.startDate,
+        filter.endDate,
+        entrySearch.trim(),
+      ]);
+
+      const applyEntriesSnapshot = (
+        entries: WorkEntry[],
+        totalCount: number,
+        totalImages: number,
+        totalAmount: number,
+        hasMore: boolean
+      ) => {
+        const baseline = new Map<string, { qty: number; total: number }>();
+        for (const entry of entries) {
+          baseline.set(entry.id, { qty: entry.imageQty, total: entry.total });
+        }
+        savedBaselineRef.current = baseline;
+        setRows(mergeServerEntriesWithOffline(entries, user.id, activeSheetId));
+        setEntriesTotalCount(totalCount);
+        setEntriesServerImages(totalImages);
+        setEntriesServerAmount(totalAmount);
+        setEntriesHasMore(hasMore);
+      };
+
+      if (!navigator.onLine && !isAppend) {
+        const cached = loadEntriesCache(user.id, cacheKey);
+        if (cached) {
+          applyEntriesSnapshot(
+            cached.data.entries,
+            cached.data.totalCount,
+            cached.data.totalImages,
+            cached.data.totalAmount,
+            cached.data.hasMore
+          );
+        } else {
+          applyEntriesSnapshot([], 0, 0, 0, false);
+        }
+        setEntriesLoading(false);
+        return;
+      }
+
       if (isAppend) {
         setLoadingMoreEntries(true);
       } else {
@@ -330,12 +529,14 @@ export function WorkGridView({
         );
         if (!controller.signal.aborted) {
           if (!isAppend) {
-            const baseline = new Map<string, { qty: number; total: number }>();
-            for (const entry of res.entries) {
-              baseline.set(entry.id, { qty: entry.imageQty, total: entry.total });
-            }
-            savedBaselineRef.current = baseline;
-            setRows(res.entries.map(toGridRow));
+            saveEntriesCache(user.id, cacheKey, res);
+            applyEntriesSnapshot(
+              res.entries,
+              res.totalCount,
+              res.totalImages,
+              res.totalAmount,
+              res.hasMore
+            );
           } else {
             const baseline = new Map(savedBaselineRef.current);
             for (const entry of res.entries) {
@@ -354,17 +555,30 @@ export function WorkGridView({
               }
               return [...merged, ...draftRows];
             });
+            setEntriesTotalCount(res.totalCount);
+            setEntriesServerImages(res.totalImages);
+            setEntriesServerAmount(res.totalAmount);
+            setEntriesHasMore(res.hasMore);
           }
-          setEntriesTotalCount(res.totalCount);
-          setEntriesServerImages(res.totalImages);
-          setEntriesServerAmount(res.totalAmount);
-          setEntriesHasMore(res.hasMore);
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {
           return;
         }
         if (!controller.signal.aborted) {
+          if (isNetworkError(err) && !isAppend) {
+            const cached = loadEntriesCache(user.id, cacheKey);
+            if (cached) {
+              applyEntriesSnapshot(
+                cached.data.entries,
+                cached.data.totalCount,
+                cached.data.totalImages,
+                cached.data.totalAmount,
+                cached.data.hasMore
+              );
+              return;
+            }
+          }
           onNotify(
             err instanceof ApiError
               ? err.message
@@ -386,6 +600,7 @@ export function WorkGridView({
     },
     [
       token,
+      user.id,
       isAdmin,
       effectiveEmployeeId,
       activeSheetId,
@@ -428,6 +643,29 @@ export function WorkGridView({
       entriesAbortRef.current?.abort();
     };
   }, [activeSheetId, loadEntriesPage, refreshTrigger]);
+
+  // Auto-save unsaved/dirty row drafts to browser storage so typed data survives refreshes
+  useEffect(() => {
+    if (!activeSheetId || entriesLoading) return;
+    const timer = setTimeout(() => {
+      const dirtyDrafts: SheetDraftRow[] = rows
+        .filter((r) => r.dirty)
+        .map((r) => ({
+          localKey: r.localKey,
+          id: r.id,
+          description: r.description,
+          workType: r.workType,
+          imageItem: r.imageItem,
+          imageQty: r.imageQty,
+          rate: r.rate,
+          workDate: r.workDate,
+          dirty: true,
+          pendingOffline: r.pendingOffline,
+        }));
+      saveSheetDrafts(user.id, activeSheetId, dirtyDrafts);
+    }, 250);
+    return () => clearTimeout(timer);
+  }, [rows, activeSheetId, entriesLoading, user.id]);
 
   useEffect(() => {
     if (focusNextKeyRef.current) {
@@ -689,12 +927,14 @@ export function WorkGridView({
   async function saveRow(
     row: GridRow,
     options?: { deferReload?: boolean }
-  ): Promise<boolean> {
+  ): Promise<'online' | 'offline' | false> {
     if (!activeSheetId) return false;
     const { qty, rate } = parseRowNumbers(row);
     const trimmedDesc = row.description.trim();
     const trimmedWorkType = row.workType.trim();
     const trimmedItem = row.imageItem.trim();
+    const workDate = row.workDate || getTodayIsoDate();
+
     if (!trimmedDesc) {
       onNotify(
         bi(
@@ -703,6 +943,85 @@ export function WorkGridView({
         )
       );
       return false;
+    }
+
+    const queueRowOffline = () => {
+      const opId = `op-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      if (row.id) {
+        enqueuePendingOp(user.id, {
+          opId,
+          type: 'update',
+          sheetId: activeSheetId,
+          localKey: row.localKey,
+          entryId: row.id,
+          payload: {
+            description: trimmedDesc,
+            workType: trimmedWorkType,
+            imageItem: trimmedItem,
+            imageQty: qty,
+            rate,
+            workDate,
+          },
+          createdAt: Date.now(),
+        });
+      } else {
+        enqueuePendingOp(user.id, {
+          opId,
+          type: 'create',
+          sheetId: activeSheetId,
+          localKey: row.localKey,
+          payload: {
+            sheetId: activeSheetId,
+            description: trimmedDesc,
+            workType: trimmedWorkType,
+            imageItem: trimmedItem,
+            imageQty: qty,
+            rate,
+            workDate,
+          },
+          createdAt: Date.now(),
+        });
+      }
+
+      setRows((prev) =>
+        prev.map((r) =>
+          r.localKey === row.localKey
+            ? {
+                ...r,
+                description: trimmedDesc,
+                workType: trimmedWorkType,
+                imageItem: trimmedItem,
+                imageQty: String(qty),
+                rate: String(rate),
+                workDate,
+                dirty: false,
+                saving: false,
+                pendingOffline: true,
+                savedFlash: true,
+              }
+            : r
+        )
+      );
+
+      if (!options?.deferReload) {
+        onNotify(
+          bi(
+            'অফলাইনে ব্রাউজারে সেভ হয়েছে — নেট ফিরলে অটো সিঙ্ক হবে।',
+            'Saved offline in browser — will auto-sync when online.'
+          )
+        );
+      }
+
+      setTimeout(() => {
+        setRows((prev) =>
+          prev.map((r) => (r.savedFlash ? { ...r, savedFlash: false } : r))
+        );
+      }, 1800);
+    };
+
+    if (!isOnline || !navigator.onLine) {
+      queueRowOffline();
+      return 'offline';
     }
 
     setRows((prev) =>
@@ -717,8 +1036,9 @@ export function WorkGridView({
           imageItem: trimmedItem,
           imageQty: qty,
           rate,
-          workDate: row.workDate || getTodayIsoDate(),
+          workDate,
         });
+        removePendingOpByLocalKey(user.id, row.localKey);
         const prevBase = savedBaselineRef.current.get(res.entry.id);
         if (prevBase) {
           setEntriesServerImages((v) => v + (res.entry.imageQty - prevBase.qty));
@@ -736,6 +1056,7 @@ export function WorkGridView({
               ? {
                   ...toGridRow(res.entry),
                   localKey: row.localKey,
+                  pendingOffline: false,
                   savedFlash: true,
                 }
               : r
@@ -749,8 +1070,9 @@ export function WorkGridView({
           imageItem: trimmedItem,
           imageQty: qty,
           rate,
-          workDate: row.workDate || getTodayIsoDate(),
+          workDate,
         });
+        removePendingOpByLocalKey(user.id, row.localKey);
         savedBaselineRef.current.set(res.entry.id, {
           qty: res.entry.imageQty,
           total: res.entry.total,
@@ -763,6 +1085,7 @@ export function WorkGridView({
             r.localKey === row.localKey
               ? {
                   ...toGridRow(res.entry),
+                  pendingOffline: false,
                   savedFlash: true,
                 }
               : r
@@ -779,8 +1102,12 @@ export function WorkGridView({
           prev.map((r) => (r.savedFlash ? { ...r, savedFlash: false } : r))
         );
       }, 1800);
-      return true;
+      return 'online';
     } catch (err) {
+      if (isNetworkError(err)) {
+        queueRowOffline();
+        return 'offline';
+      }
       setRows((prev) =>
         prev.map((r) =>
           r.localKey === row.localKey ? { ...r, saving: false } : r
@@ -799,19 +1126,28 @@ export function WorkGridView({
     const targets = rows.filter((r) => r.dirty);
     if (targets.length === 0) return;
     setSavingAll(true);
-    let saved = 0;
+    let savedOnline = 0;
+    let savedOffline = 0;
     for (const row of targets) {
-      const ok = await saveRow(row, { deferReload: true });
-      if (ok) saved += 1;
+      const result = await saveRow(row, { deferReload: true });
+      if (result === 'online') savedOnline += 1;
+      else if (result === 'offline') savedOffline += 1;
     }
     setSavingAll(false);
-    if (saved > 0) {
+    if (savedOnline > 0) {
       onDataChanged();
       void loadSheets();
       onNotify(
         bi(
-          `${saved}টি সারি সফলভাবে সংরক্ষণ করা হয়েছে।`,
-          `Saved ${saved} row${saved > 1 ? 's' : ''} successfully.`
+          `${savedOnline}টি সারি সফলভাবে সংরক্ষণ করা হয়েছে।`,
+          `Saved ${savedOnline} row${savedOnline > 1 ? 's' : ''} successfully.`
+        )
+      );
+    } else if (savedOffline > 0) {
+      onNotify(
+        bi(
+          `${savedOffline}টি সারি অফলাইনে ব্রাউজারে সেভ হয়েছে — নেট ফিরলে অটো সিঙ্ক হবে।`,
+          `Saved ${savedOffline} row${savedOffline > 1 ? 's' : ''} offline — will auto-sync when online.`
         )
       );
     }
@@ -819,8 +1155,43 @@ export function WorkGridView({
 
   async function handleDeleteRow(row: GridRow) {
     if (!row.id) {
+      removePendingOpByLocalKey(user.id, row.localKey);
       setRows((prev) => prev.filter((r) => r.localKey !== row.localKey));
       setConfirmDeleteKey(null);
+      return;
+    }
+
+    const queueDeleteOffline = () => {
+      if (!activeSheetId || !row.id) return;
+      enqueuePendingOp(user.id, {
+        opId: `op-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        type: 'delete',
+        sheetId: activeSheetId,
+        localKey: row.localKey,
+        entryId: row.id,
+        createdAt: Date.now(),
+      });
+      const prevBase = savedBaselineRef.current.get(row.id);
+      if (prevBase) {
+        savedBaselineRef.current.delete(row.id);
+        setEntriesServerImages((v) => Math.max(0, v - prevBase.qty));
+        setEntriesServerAmount((v) =>
+          Math.max(0, Number((v - prevBase.total).toFixed(2)))
+        );
+      }
+      setEntriesTotalCount((v) => Math.max(0, v - 1));
+      setRows((prev) => prev.filter((r) => r.localKey !== row.localKey));
+      setConfirmDeleteKey(null);
+      onNotify(
+        bi(
+          'অফলাইনে মুছে ফেলা হয়েছে — নেট ফিরলে সিঙ্ক হবে।',
+          'Deleted offline — will sync when online.'
+        )
+      );
+    };
+
+    if (!isOnline || !navigator.onLine) {
+      queueDeleteOffline();
       return;
     }
 
@@ -829,6 +1200,7 @@ export function WorkGridView({
     );
     try {
       await api.deleteWorkEntry(token, row.id);
+      removePendingOpByLocalKey(user.id, row.localKey);
       const prevBase = savedBaselineRef.current.get(row.id);
       if (prevBase) {
         savedBaselineRef.current.delete(row.id);
@@ -844,6 +1216,10 @@ export function WorkGridView({
       void loadSheets();
       onNotify(bi('সারিটি মুছে ফেলা হয়েছে।', 'Row deleted.'));
     } catch (err) {
+      if (isNetworkError(err)) {
+        queueDeleteOffline();
+        return;
+      }
       setRows((prev) =>
         prev.map((r) =>
           r.localKey === row.localKey ? { ...r, saving: false } : r
@@ -1424,6 +1800,25 @@ export function WorkGridView({
                 </select>
               )}
 
+              {pendingSyncCount > 0 && isOnline && onSyncPending && (
+                <button
+                  type="button"
+                  onClick={() => void onSyncPending()}
+                  disabled={syncingOffline}
+                  className="inline-flex items-center gap-1.5 h-10 px-3.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  {syncingOffline ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <CloudUpload className="w-4 h-4" />
+                  )}
+                  {bi(
+                    `সিঙ্ক করুন (${pendingSyncCount})`,
+                    `Sync (${pendingSyncCount})`
+                  )}
+                </button>
+              )}
+
               {dirtyCount > 0 && (
                 <button
                   type="button"
@@ -1774,6 +2169,17 @@ export function WorkGridView({
                                     <Save className="w-3 h-3" />
                                     {bi('সেভ', 'Save')}
                                   </button>
+                                ) : row.pendingOffline ? (
+                                  <span
+                                    title={bi(
+                                      'অফলাইনে সেভ হয়েছে — নেট ফিরলে অটো সিঙ্ক হবে',
+                                      'Saved offline — will auto-sync when online'
+                                    )}
+                                    className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/60 border border-amber-200 dark:border-amber-800/70 rounded px-1.5 py-0.5"
+                                  >
+                                    <CloudOff className="w-3 h-3 shrink-0" />
+                                    {bi('অফলাইন', 'Offline')}
+                                  </span>
                                 ) : row.savedFlash ? (
                                   <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 px-1.5">
                                     <Check className="w-3.5 h-3.5" />
